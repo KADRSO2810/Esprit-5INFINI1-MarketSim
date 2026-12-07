@@ -16,6 +16,7 @@ import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping({"/api/strategies", "/strategies"})
@@ -119,6 +120,58 @@ public class StrategyController {
     ) {
         User user = resolveUser(userDetails);
         return ResponseEntity.ok(strategyEngineService.getExecutions(user, id, limit));
+    }
+
+    @Operation(summary = "Analyser le portefeuille réel (5 stratégies solides + classement & recommandation)")
+    @GetMapping("/portfolio-advisor")
+    public ResponseEntity<PortfolioStrategyAdviceDto> getPortfolioStrategyAdvice(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestParam(defaultValue = "0") Long sessionId,
+            @RequestParam(required = false) Double maxPositionWeightPct,
+            @RequestParam(required = false) Double stopLossPct,
+            @RequestParam(required = false) Double takeProfitPct,
+            @RequestParam(required = false) Double minCashReservePct,
+            @RequestParam(required = false) String strategyType
+    ) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(strategyEngineService.analyzeUserPortfolio(
+                user, sessionId, maxPositionWeightPct, stopLossPct, takeProfitPct, minCashReservePct, strategyType));
+    }
+
+    @Operation(summary = "Créer ou synchroniser automatiquement l'agent Strategy Lab (par défaut la Stratégie Recommandée #1)")
+    @PostMapping("/sync-portfolio")
+    public ResponseEntity<StrategyDto> syncPortfolioStrategy(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestParam(defaultValue = "0") Long sessionId,
+            @RequestParam(required = false) Double maxPositionWeightPct,
+            @RequestParam(required = false) Double stopLossPct,
+            @RequestParam(required = false) Double takeProfitPct,
+            @RequestParam(required = false) Boolean autoTrade,
+            @RequestParam(required = false) String strategyType
+    ) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(strategyEngineService.syncOrCreatePortfolioStrategy(
+                user, sessionId, maxPositionWeightPct, stopLossPct, takeProfitPct, autoTrade, strategyType));
+    }
+
+    @Operation(summary = "Forcer une évaluation immédiate de la stratégie sans attendre le cycle 15s")
+    @PostMapping("/{id}/evaluate")
+    public ResponseEntity<List<StrategySignalDto>> evaluateStrategyNow(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id
+    ) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(strategyEngineService.evaluateStrategyNow(user, id));
+    }
+
+    @Operation(summary = "Purger les signaux HOLD consécutifs redondants d'une stratégie")
+    @DeleteMapping("/{id}/signals/redundant-holds")
+    public ResponseEntity<Map<String, Object>> purgeRedundantHolds(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id
+    ) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(strategyEngineService.purgeRedundantHoldSignals(user, id));
     }
 
     @Operation(summary = "Obtenir les métriques de performance et statistiques de la stratégie")

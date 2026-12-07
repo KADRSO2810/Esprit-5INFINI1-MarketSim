@@ -33,13 +33,20 @@ public enum AssetClass {
     /**
      * Détection heuristique d'une classe d'actif à partir d'un symbole boursier.
      */
+    private static final java.util.Set<String> CRYPTO_TICKERS = java.util.Set.of(
+            "BTC", "ETH", "SOL", "AVAX", "ADA", "DOGE", "DOT", "MATIC", "LINK",
+            "LTC", "XRP", "BNB", "SHIB", "UNI", "AAVE", "ATOM", "NEAR", "APT", "ARB", "OP", "SUI"
+    );
+
     public static AssetClass fromSymbol(String rawSymbol) {
         if (rawSymbol == null || rawSymbol.trim().isEmpty()) {
             return EQUITY;
         }
         String s = rawSymbol.trim().toUpperCase();
 
-        if (s.startsWith("BINANCE:") || s.contains("USDT") || s.contains("BUSD") || s.equals("BTC") || s.equals("ETH") || s.equals("SOL")) {
+        if (s.startsWith("BINANCE:") || s.startsWith("COINBASE:") || s.startsWith("CRYPTO:")
+                || s.contains("USDT") || s.contains("BUSD") || s.endsWith("USDC")
+                || CRYPTO_TICKERS.contains(s)) {
             return CRYPTO;
         }
 

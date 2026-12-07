@@ -18,8 +18,9 @@ import {
   Check,
   ShieldCheck,
   DollarSign,
-  Sparkles,
   Zap,
+  Briefcase,
+  Eraser,
 } from 'lucide-react';
 import {
   Strategy,
@@ -35,9 +36,12 @@ import {
   getSignals,
   getExecutions,
   getPerformance,
+  evaluateStrategyNow,
+  purgeRedundantHoldSignals,
 } from '../api/strategies';
 import { useStrategyWebSocket } from '../hooks/useStrategyWebSocket';
 import { SignalExplanationModal } from '../components/SignalExplanationModal';
+import { PortfolioAdvisorPanel } from '../components/strategy/PortfolioAdvisorPanel';
 import { AppShell } from '../components/layout/AppShell';
 import {
   PageTransition,
@@ -55,6 +59,11 @@ import {
 } from '../components/ui';
 
 const STRATEGY_TYPE_LABELS: Record<StrategyType, string> = {
+  TREND_MACD_ADX: 'Trend Following (EMA/MACD/ADX)',
+  BOLLINGER_MEAN_REVERSION: 'Mean Reversion (Bollinger/Z-Score)',
+  DONCHIAN_TURTLE_BREAKOUT: 'Breakout Turtles (Donchian 20/10)',
+  DUAL_MOMENTUM_QUALITY: 'Dual Momentum (Antonacci)',
+  PORTFOLIO_ADVISOR: 'Portefeuille 5 Piliers',
   SMA_CROSS: 'SMA Crossover',
   RSI: 'RSI Swing',
   SMA_SENTIMENT: 'SMA + FinBERT',
@@ -77,12 +86,9 @@ export const StrategyLab: React.FC = () => {
   const [selectedSignalForXai, setSelectedSignalForXai] = useState<StrategySignal | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [togglingId, setTogglingId] = useState<number | null>(null);
-  const [autopilotActive, setAutopilotActive] = useState<boolean>(true);
-  const [autopilotLog, setAutopilotLog] = useState<string[]>([
-    'Agent IA Quant v2.4 actif • Surveillance carnet d’ordres L2 et flux multi-actifs',
-    'Sentiment FinBERT agrégé: Positif (+0.84) • Alignement avec tendance technique SMA/RSI',
-    'Filtre de risque actuariel validé • Exécution Paper Trading sous Sharpe optimal',
-  ]);
+  const [signalFilter, setSignalFilter] = useState<'ALL' | 'ACTIONABLE' | 'HOLD'>('ALL');
+  const [evaluatingNow, setEvaluatingNow] = useState<boolean>(false);
+  const [purgingHolds, setPurgingHolds] = useState<boolean>(false);
 
   // STOMP live signal subscription for active strategy
   const { signalsHistory, isConnected, clearHistory } = useStrategyWebSocket(
@@ -199,6 +205,55 @@ export const StrategyLab: React.FC = () => {
     }
   };
 
+  const filteredSignals = useMemo(() => {
+    if (signalFilter === 'ACTIONABLE') {
+      return signals.filter((s) => s.signal === 'BUY' || s.signal === 'SELL');
+    }
+    if (signalFilter === 'HOLD') {
+      return signals.filter((s) => s.signal === 'HOLD');
+    }
+    return signals;
+  }, [signals, signalFilter]);
+
+  const handleEvaluateNow = async () => {
+    if (!selectedStrategy) return;
+    setEvaluatingNow(true);
+    try {
+      const fresh = await evaluateStrategyNow(selectedStrategy.id);
+      clearHistory();
+      setApiSignals(fresh);
+      const [execs, perf] = await Promise.all([
+        getExecutions(selectedStrategy.id, 100),
+        getPerformance(selectedStrategy.id),
+      ]);
+      setExecutions(execs);
+      setPerformance(perf);
+      toast.success('Évaluation terminée', `${fresh.length} signal(aux) à jour pour "${selectedStrategy.name}".`);
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Impossible d’évaluer cette stratégie.');
+    } finally {
+      setEvaluatingNow(false);
+    }
+  };
+
+  const handlePurgeHolds = async () => {
+    if (!selectedStrategy) return;
+    setPurgingHolds(true);
+    try {
+      const res = await purgeRedundantHoldSignals(selectedStrategy.id);
+      await loadStrategyDetails(selectedStrategy.id);
+      clearHistory();
+      toast.success(
+        'Historique nettoyé',
+        `${res.deletedCount} signal(aux) HOLD redondant(s) supprimé(s).`
+      );
+    } catch (err: any) {
+      toast.error(err?.response?.data?.message || 'Impossible de nettoyer les signaux HOLD.');
+    } finally {
+      setPurgingHolds(false);
+    }
+  };
+
   const runningCount = useMemo(
     () => strategies.filter((s) => s.status === 'RUNNING').length,
     [strategies]
@@ -213,7 +268,7 @@ export const StrategyLab: React.FC = () => {
         selectedStrategy
           ? {
               connected: isConnected,
-              label: isConnected ? 'STOMP Signals Live' : 'STOMP Offline',
+              label: isConnected ? 'Signaux en Direct' : 'Hors Ligne',
             }
           : undefined
       }
@@ -257,8 +312,7 @@ export const StrategyLab: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-                Orchestration de signaux techniques (<strong className="text-slate-200">SMA Cross</strong>,{' '}
-                <strong className="text-slate-200">RSI Swing</strong>) et hybrides NLP (<strong className="text-slate-200">SMA + FinBERT</strong>) avec exécution Paper Trading automatisée.
+                5 stratégies institutionnelles auditées en walk-forward sur votre portefeuille réel (<strong className="text-amber-300">Trend MACD/ADX</strong>, <strong className="text-sky-300">Bollinger Z-Score</strong>, <strong className="text-emerald-300">Donchian Turtles</strong>, <strong className="text-violet-300">Dual Momentum</strong> &amp; <strong className="text-cyan-300">5 Piliers</strong>) avec sélection automatique de la <strong className="text-white">stratégie recommandée #1</strong>.
               </p>
             </div>
           </div>
@@ -275,93 +329,19 @@ export const StrategyLab: React.FC = () => {
           </div>
         </div>
 
-        {/* ── AGENT DE TRADING IA AUTONOME (SECTION 3.4.2 DU CAHIER DES CHARGES) ── */}
-        <div className="relative overflow-hidden rounded-2xl border border-violet-500/30 bg-gradient-to-r from-[#0C1222] via-[#10172D] to-[#14122B] p-5 shadow-2xl backdrop-blur-md">
-          <div className="absolute right-0 top-0 -mr-16 -mt-16 h-56 w-56 rounded-full bg-violet-500/10 blur-3xl pointer-events-none" />
-          <div className="absolute left-1/3 bottom-0 -mb-16 h-40 w-40 rounded-full bg-cyan-500/10 blur-3xl pointer-events-none" />
-
-          <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-            <div className="space-y-1.5">
-              <div className="flex flex-wrap items-center gap-2.5">
-                <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-violet-500/20 text-violet-400 ring-1 ring-violet-500/30">
-                  <Cpu className="h-4 w-4" />
-                </span>
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  Agent Quant Autonome · Mode Auto-Pilot IA
-                  <span className="inline-flex items-center gap-1 rounded-full border border-violet-500/40 bg-violet-500/15 px-2.5 py-0.5 text-[10px] font-bold text-violet-300">
-                    <Sparkles className="h-3 w-3" /> Section 3.4.2 ESPRIT
-                  </span>
-                </h3>
-              </div>
-              <p className="text-xs text-slate-300 max-w-2xl leading-relaxed">
-                Agent de trading institutionnel autonome combinant apprentissage par renforcement, lecture temps réel du carnet d'ordres L2, signaux FinBERT et contrôle de risque actuariel pour maximiser le ratio de Sharpe en Paper Trading.
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <div className="flex items-center gap-2 rounded-xl border border-slate-800 bg-[#070B14]/80 px-3.5 py-2 text-xs font-mono">
-                <span className="text-slate-400">Statut :</span>
-                <span className={`flex items-center gap-1.5 font-bold ${autopilotActive ? 'text-emerald-400' : 'text-slate-400'}`}>
-                  <span className={`h-2 w-2 rounded-full ${autopilotActive ? 'bg-emerald-400 animate-pulse' : 'bg-slate-500'}`} />
-                  {autopilotActive ? 'AUTO-PILOT EN LIGNE' : 'AUTO-PILOT EN PAUSE'}
-                </span>
-              </div>
-
-              <button
-                onClick={() => {
-                  const next = !autopilotActive;
-                  setAutopilotActive(next);
-                  if (next) {
-                    setAutopilotLog(prev => [
-                      `[${new Date().toLocaleTimeString()}] Auto-Pilot IA réactivé • Scanning multi-actifs actif`,
-                      ...prev.slice(0, 3),
-                    ]);
-                    toast.success('Agent IA Activé', 'L\'agent quant autonome analyse et exécute les ordres en continu.');
-                  } else {
-                    setAutopilotLog(prev => [
-                      `[${new Date().toLocaleTimeString()}] Auto-Pilot IA mis en pause par l'opérateur`,
-                      ...prev.slice(0, 3),
-                    ]);
-                    toast.warning('Agent IA en Pause', 'Exécution autonome temporairement suspendue.');
-                  }
-                }}
-                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition shadow-lg ${
-                  autopilotActive
-                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500 hover:text-white'
-                    : 'bg-gradient-to-r from-violet-600 to-indigo-600 text-white hover:brightness-110 shadow-violet-500/25'
-                }`}
-              >
-                {autopilotActive ? (
-                  <>
-                    <Square className="h-3.5 w-3.5" />
-                    <span>Mettre en Pause</span>
-                  </>
-                ) : (
-                  <>
-                    <Zap className="h-3.5 w-3.5" />
-                    <span>Lancer l'Agent Autonome</span>
-                  </>
-                )}
-              </button>
-            </div>
-          </div>
-
-          {/* Métriques & Journal d'exécution de l'agent autonome */}
-          <div className="mt-4 pt-4 border-t border-slate-800/80 grid grid-cols-1 md:grid-cols-4 gap-3 text-xs">
-            <div className="rounded-xl bg-[#070B14]/70 p-3 border border-slate-800/80 flex items-center justify-between">
-              <span className="text-slate-400">Objectif Sharpe :</span>
-              <span className="font-mono font-bold text-violet-400">≥ 2.10 (Opt.)</span>
-            </div>
-            <div className="rounded-xl bg-[#070B14]/70 p-3 border border-slate-800/80 flex items-center justify-between">
-              <span className="text-slate-400">Max Drawdown :</span>
-              <span className="font-mono font-bold text-emerald-400">≤ 3.50% (Sûr)</span>
-            </div>
-            <div className="md:col-span-2 rounded-xl bg-[#070B14]/70 p-2.5 border border-slate-800/80 font-mono text-[11px] text-slate-300 flex items-center gap-2 overflow-hidden">
-              <span className="flex h-2 w-2 rounded-full bg-violet-400 shrink-0" />
-              <span className="truncate text-slate-300">{autopilotLog[0]}</span>
-            </div>
-          </div>
-        </div>
+        {/* ── CONSEILLER STRATÉGIQUE LIÉ AU PORTEFEUILLE RÉEL (5 PILIERS QUANTITATIFS) ── */}
+        <PortfolioAdvisorPanel
+          onStrategySynced={(syncedStrat) => {
+            setStrategies((prev) => {
+              const exists = prev.some((s) => s.id === syncedStrat.id);
+              return exists
+                ? prev.map((s) => (s.id === syncedStrat.id ? syncedStrat : s))
+                : [syncedStrat, ...prev];
+            });
+            setSelectedStrategy(syncedStrat);
+            loadStrategyDetails(syncedStrat.id);
+          }}
+        />
 
         {/* Master-Detail Workstation */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
@@ -440,6 +420,11 @@ export const StrategyLab: React.FC = () => {
                         <span className="px-2 py-0.5 rounded bg-[#101A2B] text-slate-300 border border-subtle">
                           {strat.mode}
                         </span>
+                        {strat.syncWithPortfolio && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+                            <Briefcase className="w-2.5 h-2.5" /> PORTEFEUILLE
+                          </span>
+                        )}
                         {strat.autoTrade && (
                           <span className="px-2 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/20">
                             AUTO
@@ -558,7 +543,21 @@ export const StrategyLab: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleEvaluateNow}
+                        disabled={evaluatingNow}
+                        className="px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/35 transition-colors disabled:opacity-50"
+                      >
+                        {evaluatingNow ? (
+                          <OrbitalSpinner size="xs" tone="cyan" />
+                        ) : (
+                          <Zap className="w-3.5 h-3.5" />
+                        )}
+                        Évaluer maintenant
+                      </button>
+
                       <button
                         onClick={() => handleToggleStartStop(selectedStrategy)}
                         disabled={togglingId === selectedStrategy.id}
@@ -602,7 +601,7 @@ export const StrategyLab: React.FC = () => {
                         }`}
                       />
                       <span className={isConnected ? 'text-emerald-400' : 'text-slate-500'}>
-                        {isConnected ? 'STOMP LIVE' : 'OFFLINE'}
+                        {isConnected ? 'FLUX EN DIRECT' : 'HORS LIGNE'}
                       </span>
                     </div>
                   </div>
@@ -617,23 +616,70 @@ export const StrategyLab: React.FC = () => {
                       {/* SIGNALS TAB */}
                       {activeTab === 'SIGNALS' && (
                         <div className="space-y-3">
+                          {signals.length > 0 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#070B14] border border-subtle text-[11px]">
+                                {(
+                                  [
+                                    { id: 'ALL', label: `Tous (${signals.length})` },
+                                    {
+                                      id: 'ACTIONABLE',
+                                      label: `BUY & SELL (${signals.filter((s) => s.signal !== 'HOLD').length})`,
+                                    },
+                                    {
+                                      id: 'HOLD',
+                                      label: `HOLD (${signals.filter((s) => s.signal === 'HOLD').length})`,
+                                    },
+                                  ] as const
+                                ).map((opt) => (
+                                  <button
+                                    key={opt.id}
+                                    type="button"
+                                    onClick={() => setSignalFilter(opt.id)}
+                                    className={`px-2.5 py-1 rounded-lg font-semibold transition-colors ${
+                                      signalFilter === opt.id
+                                        ? 'bg-sky-500/20 text-sky-200 border border-sky-500/40'
+                                        : 'text-slate-400 hover:text-white border border-transparent'
+                                    }`}
+                                  >
+                                    {opt.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              {signals.filter((s) => s.signal === 'HOLD').length > 3 && (
+                                <button
+                                  type="button"
+                                  onClick={handlePurgeHolds}
+                                  disabled={purgingHolds}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#0B1220] hover:bg-rose-500/15 text-[11px] font-semibold text-slate-300 hover:text-rose-300 border border-subtle hover:border-rose-500/35 transition-colors disabled:opacity-50"
+                                >
+                                  <Eraser className="w-3.5 h-3.5" />
+                                  {purgingHolds ? 'Nettoyage...' : 'Purger HOLD redondants'}
+                                </button>
+                              )}
+                            </div>
+                          )}
+
                           {selectedStrategy.status === 'RUNNING' && signals.length === 0 && (
                             <AnimatedMarketLoader
                               mode="ai"
                               variant="inline"
-                              badge="AGENT LIVE · CYCLE 15s"
+                              badge="AGENT LIVE · ANTI-SPAM ACTIF"
                               title={`Agent "${selectedStrategy.name}" en surveillance temps réel…`}
-                              subtitle="Évaluation automatique des indicateurs et diffusion instantanée sur le canal STOMP."
+                              subtitle="Les signaux HOLD redondants sont automatiquement filtrés : seuls les changements réels et décisions actionnables sont journalisés."
                             />
                           )}
-                          {signals.length === 0 ? (
+                          {filteredSignals.length === 0 ? (
                             <EmptyState
                               icon={Cpu}
-                              title="Aucun signal enregistré"
+                              title={signals.length === 0 ? 'Aucun signal enregistré' : 'Aucun signal dans ce filtre'}
                               description={
-                                selectedStrategy.status === 'RUNNING'
-                                  ? "L'agent est actif et attend le prochain cycle d'évaluation (toutes les 15 secondes)."
-                                  : 'Démarrez cet agent pour évaluer les indicateurs sur vos symboles suivis.'
+                                signals.length > 0
+                                  ? 'Passez sur "Tous" ou cliquez sur "Évaluer maintenant" pour actualiser les positions.'
+                                  : selectedStrategy.status === 'RUNNING'
+                                  ? 'Cliquez sur "Évaluer maintenant" pour lancer une analyse immédiate de vos actifs.'
+                                  : 'Démarrez cet agent ou cliquez sur "Évaluer maintenant" pour analyser vos actifs.'
                               }
                             />
                           ) : (
@@ -645,15 +691,17 @@ export const StrategyLab: React.FC = () => {
                                     <th className="px-4 py-3">Symbole</th>
                                     <th className="px-4 py-3">Signal</th>
                                     <th className="px-4 py-3 text-right">Prix</th>
-                                    <th className="px-4 py-3">Règle Déclenchée</th>
+                                    <th className="px-4 py-3">Décision &amp; Règle Quantitative</th>
                                     <th className="px-4 py-3 text-right">XAI</th>
                                   </tr>
                                 </thead>
                                 <tbody className="divide-y divide-slate-800/40 font-mono tabular-nums">
-                                  {signals.map((sig) => {
+                                  {filteredSignals.map((sig) => {
                                     const isBuy = sig.signal === 'BUY';
                                     const isSell = sig.signal === 'SELL';
                                     const rule = sig.explanation?.rule || sig.explanation?.reason || '—';
+                                    const actionLbl = sig.explanation?.actionLabel;
+                                    const compScore = sig.explanation?.compositeScore;
 
                                     return (
                                       <tr
@@ -670,29 +718,36 @@ export const StrategyLab: React.FC = () => {
                                           </div>
                                         </td>
                                         <td className="px-4 py-3">
-                                          <span
-                                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold border ${
-                                              isBuy
-                                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                                                : isSell
-                                                ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                                                : 'bg-slate-800 text-slate-400 border-subtle'
-                                            }`}
-                                          >
-                                            {isBuy ? (
-                                              <TrendingUp className="w-3 h-3" />
-                                            ) : isSell ? (
-                                              <TrendingDown className="w-3 h-3" />
-                                            ) : (
-                                              <Minus className="w-3 h-3" />
+                                          <div className="flex flex-col items-start gap-0.5">
+                                            <span
+                                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold border ${
+                                                isBuy
+                                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                                  : isSell
+                                                  ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                                  : 'bg-slate-800 text-slate-300 border-subtle'
+                                              }`}
+                                            >
+                                              {isBuy ? (
+                                                <TrendingUp className="w-3 h-3" />
+                                              ) : isSell ? (
+                                                <TrendingDown className="w-3 h-3" />
+                                              ) : (
+                                                <Minus className="w-3 h-3" />
+                                              )}
+                                              {actionLbl || sig.signal}
+                                            </span>
+                                            {compScore !== undefined && (
+                                              <span className="text-[10px] text-slate-400">
+                                                Score {Number(compScore) > 0 ? '+' : ''}{compScore}/100
+                                              </span>
                                             )}
-                                            {sig.signal}
-                                          </span>
+                                          </div>
                                         </td>
                                         <td className="px-4 py-3 text-right text-slate-200 font-semibold">
                                           ${Number(sig.price ?? 0).toFixed(2)}
                                         </td>
-                                        <td className="px-4 py-3 text-slate-300 font-sans max-w-[260px] truncate">
+                                        <td className="px-4 py-3 text-slate-300 font-sans max-w-[290px] truncate" title={String(rule)}>
                                           {rule}
                                         </td>
                                         <td className="px-4 py-3 text-right">
@@ -915,14 +970,16 @@ interface CreateStrategyModalProps {
 }
 
 const CreateStrategyModal: React.FC<CreateStrategyModalProps> = ({ isOpen, onClose, onCreated }) => {
-  const [name, setName] = useState('');
-  const [strategyType, setStrategyType] = useState<StrategyType>('SMA_CROSS');
-  const [symbolsText, setSymbolsText] = useState('AAPL, MSFT');
-  const resolution = '1';
+  const [name, setName] = useState('Stratégie Portefeuille (5 Piliers)');
+  const [strategyType, setStrategyType] = useState<StrategyType>('PORTFOLIO_ADVISOR');
+  const [syncWithPortfolio, setSyncWithPortfolio] = useState(true);
+  const [symbolsText, setSymbolsText] = useState('AAPL, GLD');
 
-  const [autoTrade, setAutoTrade] = useState(true);
+  const [autoTrade, setAutoTrade] = useState(false);
   const [sizingValue, setSizingValue] = useState(1000);
-  const [maxExposurePct, setMaxExposurePct] = useState(0.4);
+  const [maxExposurePct, setMaxExposurePct] = useState(0.3);
+  const [stopLossPct, setStopLossPct] = useState(6);
+  const [takeProfitPct, setTakeProfitPct] = useState(12);
 
   const [fast, setFast] = useState(10);
   const [slow, setSlow] = useState(30);
@@ -941,6 +998,13 @@ const CreateStrategyModal: React.FC<CreateStrategyModalProps> = ({ isOpen, onClo
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
+  const isSuiteStrategy = (t: StrategyType) =>
+    t === 'PORTFOLIO_ADVISOR' ||
+    t === 'TREND_MACD_ADX' ||
+    t === 'BOLLINGER_MEAN_REVERSION' ||
+    t === 'DONCHIAN_TURTLE_BREAKOUT' ||
+    t === 'DUAL_MOMENTUM_QUALITY';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -954,24 +1018,32 @@ const CreateStrategyModal: React.FC<CreateStrategyModalProps> = ({ isOpen, onClo
       setError('Veuillez saisir un nom pour la stratégie.');
       return;
     }
-    if (parsedSymbols.length === 0) {
-      setError('Veuillez renseigner au moins un symbole boursier.');
+    if (!syncWithPortfolio && parsedSymbols.length === 0) {
+      setError('Veuillez renseigner au moins un symbole boursier ou activer la synchronisation portefeuille.');
       return;
     }
 
-    let params: Record<string, any> = {};
-    if (strategyType === 'SMA_CROSS' || strategyType === 'SMA_SENTIMENT') {
+    let params: Record<string, any> = { syncWithPortfolio };
+    if (isSuiteStrategy(strategyType)) {
+      params = {
+        syncWithPortfolio,
+        maxPositionWeightPct: Math.round(maxExposurePct * 100),
+        stopLossPct,
+        takeProfitPct,
+        minCashReservePct: 10,
+      };
+    } else if (strategyType === 'SMA_CROSS' || strategyType === 'SMA_SENTIMENT') {
       if (fast >= slow) {
         setError('La période rapide (fast) doit être inférieure à la période lente (slow).');
         return;
       }
-      params = { fast, slow };
+      params = { fast, slow, syncWithPortfolio };
     } else if (strategyType === 'RSI') {
       if (oversold >= overbought) {
         setError('Le seuil de survente (oversold) doit être inférieur au seuil de surachat (overbought).');
         return;
       }
-      params = { rsiPeriod, oversold, overbought };
+      params = { rsiPeriod, oversold, overbought, syncWithPortfolio };
     }
 
     setSaving(true);
@@ -979,8 +1051,9 @@ const CreateStrategyModal: React.FC<CreateStrategyModalProps> = ({ isOpen, onClo
       const created = await createStrategy({
         name: name.trim(),
         strategyType,
-        symbols: parsedSymbols,
-        resolution,
+        symbols: syncWithPortfolio && parsedSymbols.length === 0 ? ['PORTFOLIO'] : parsedSymbols,
+        syncWithPortfolio,
+        resolution: isSuiteStrategy(strategyType) ? 'D' : '1',
         params,
         mode: 'LIVE',
         sessionId: 0,
@@ -1039,6 +1112,11 @@ const CreateStrategyModal: React.FC<CreateStrategyModalProps> = ({ isOpen, onClo
                 onChange={(e) => setStrategyType(e.target.value as StrategyType)}
                 className="w-full bg-[#0B1220] border border-subtle focus:border-sky-500 text-white rounded-xl px-3 py-2.5 focus:outline-none"
               >
+                <option value="TREND_MACD_ADX">Trend Following Institutionnel (EMA / MACD / ADX)</option>
+                <option value="BOLLINGER_MEAN_REVERSION">Retour à la Moyenne Statistique (Bollinger / Z-Score / RSI)</option>
+                <option value="DONCHIAN_TURTLE_BREAKOUT">Cassure Donchian « Turtles » (Canal 20/10 &amp; ROC)</option>
+                <option value="DUAL_MOMENTUM_QUALITY">Dual Momentum &amp; Volatilité (Antonacci 10/21/63j)</option>
+                <option value="PORTFOLIO_ADVISOR">Portefeuille Multi-Facteurs 5 Piliers + FinBERT</option>
                 <option value="SMA_CROSS">Moyennes Mobiles (SMA Cross)</option>
                 <option value="RSI">Oscillateur RSI (Mean Reversion)</option>
                 <option value="SMA_SENTIMENT">SMA + Filtre Sentiment FinBERT</option>
@@ -1048,29 +1126,90 @@ const CreateStrategyModal: React.FC<CreateStrategyModalProps> = ({ isOpen, onClo
             <div>
               <label className="text-slate-400 font-medium block mb-1.5">Mode d’Exécution</label>
               <div className="w-full bg-[#070B14] border border-subtle text-slate-300 rounded-xl px-3 py-2.5 font-mono">
-                LIVE (Temps réel)
+                {isSuiteStrategy(strategyType) ? 'LIVE · Bougies Journalières' : 'LIVE (Temps réel)'}
               </div>
             </div>
           </div>
 
-          <div>
-            <label className="text-slate-400 font-medium block mb-1.5">
-              Symboles boursiers suivis (séparés par des virgules)
-            </label>
+          {/* Dynamic Portfolio Link Toggle */}
+          <div className="p-3.5 bg-emerald-500/8 rounded-xl border border-emerald-500/25 flex items-center justify-between gap-3">
+            <div>
+              <span className="font-semibold text-emerald-200 flex items-center gap-1.5">
+                <Briefcase className="w-3.5 h-3.5 text-emerald-400" />
+                Synchroniser avec mon Portefeuille réel
+              </span>
+              <span className="text-[11px] text-slate-300 block mt-0.5">
+                Analyse automatiquement les actifs que vous achetez (ex: AAPL, GLD…) sans les saisir manuellement.
+              </span>
+            </div>
             <input
-              type="text"
-              value={symbolsText}
-              onChange={(e) => setSymbolsText(e.target.value)}
-              placeholder="AAPL, MSFT, NVDA"
-              className="w-full bg-[#0B1220] border border-subtle focus:border-sky-500 text-white rounded-xl px-3.5 py-2.5 font-mono uppercase focus:outline-none"
+              type="checkbox"
+              checked={syncWithPortfolio}
+              onChange={(e) => setSyncWithPortfolio(e.target.checked)}
+              className="w-4 h-4 accent-emerald-500 rounded cursor-pointer shrink-0"
             />
           </div>
+
+          {!syncWithPortfolio && (
+            <div>
+              <label className="text-slate-400 font-medium block mb-1.5">
+                Symboles boursiers suivis (séparés par des virgules)
+              </label>
+              <input
+                type="text"
+                value={symbolsText}
+                onChange={(e) => setSymbolsText(e.target.value)}
+                placeholder="AAPL, GLD, NVDA"
+                className="w-full bg-[#0B1220] border border-subtle focus:border-sky-500 text-white rounded-xl px-3.5 py-2.5 font-mono uppercase focus:outline-none"
+              />
+            </div>
+          )}
 
           {/* Dynamic Parameters */}
           <div className="p-3.5 bg-[#0B1220] rounded-xl border border-subtle space-y-3">
             <span className="text-[10px] font-bold uppercase tracking-wider text-sky-400 block">
-              Paramètres d’Indicateurs
+              {isSuiteStrategy(strategyType)
+                ? 'Garde-fous Portefeuille (combinés à la stratégie choisie)'
+                : 'Paramètres d’Indicateurs'}
             </span>
+
+            {isSuiteStrategy(strategyType) && (
+              <div className="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label className="text-slate-400 block mb-1">Poids Max (%)</label>
+                  <input
+                    type="number"
+                    min={10}
+                    max={80}
+                    value={Math.round(maxExposurePct * 100)}
+                    onChange={(e) => setMaxExposurePct(Number(e.target.value) / 100)}
+                    className="w-full bg-[#101A2B] border border-subtle focus:border-sky-500 text-white rounded-lg px-2.5 py-1.5 font-mono tabular-nums focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Stop-Loss (-%)</label>
+                  <input
+                    type="number"
+                    min={2}
+                    max={25}
+                    value={stopLossPct}
+                    onChange={(e) => setStopLossPct(Number(e.target.value))}
+                    className="w-full bg-[#101A2B] border border-subtle focus:border-sky-500 text-white rounded-lg px-2.5 py-1.5 font-mono tabular-nums focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="text-slate-400 block mb-1">Take-Profit (+%)</label>
+                  <input
+                    type="number"
+                    min={4}
+                    max={50}
+                    value={takeProfitPct}
+                    onChange={(e) => setTakeProfitPct(Number(e.target.value))}
+                    className="w-full bg-[#101A2B] border border-subtle focus:border-sky-500 text-white rounded-lg px-2.5 py-1.5 font-mono tabular-nums focus:outline-none"
+                  />
+                </div>
+              </div>
+            )}
 
             {(strategyType === 'SMA_CROSS' || strategyType === 'SMA_SENTIMENT') && (
               <div className="grid grid-cols-2 gap-3">

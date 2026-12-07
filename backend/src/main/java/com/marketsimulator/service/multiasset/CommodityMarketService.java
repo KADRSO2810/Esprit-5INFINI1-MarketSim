@@ -31,7 +31,7 @@ public class CommodityMarketService {
     private String finnhubApiKey;
 
     private static final String FINNHUB_BASE = "https://finnhub.io/api/v1";
-    private static final long CACHE_TTL_SECONDS = 900; // 15 minutes cache
+    private static final long CACHE_TTL_SECONDS = 8; // 8 secondes pour suivi temps réel
 
     public static class CommodityMetadata {
         final String displayName;

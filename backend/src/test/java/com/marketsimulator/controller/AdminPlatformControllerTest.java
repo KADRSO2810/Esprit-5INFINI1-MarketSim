@@ -74,8 +74,8 @@ class AdminPlatformControllerTest {
         PlatformOverviewDto body = response.getBody();
         assertThat(body).isNotNull();
         assertThat(body.getTotalUsers()).isEqualTo(2);
-        assertThat(body.getServiceHealth()).containsKey("Finnhub Stock WebSocket");
-        assertThat(body.getServiceHealth()).containsKey("ECB Frankfurter FX Feed");
+        assertThat(body.getServiceHealth()).containsKey("Flux Boursier Temps Réel");
+        assertThat(body.getServiceHealth()).containsKey("Flux Devises & Taux de Change");
         assertThat(body.getRecentUsers()).hasSize(2);
     }
 

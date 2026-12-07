@@ -1,7 +1,10 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { getCandles, CandleItem } from '../api/market';
 import { PositionItem } from '../api/trading';
 import { LiveQuote, PricePoint } from '../hooks/useMarketWebSocket';
+import { getAssetDisplay } from '../utils/assetCatalog';
+import { useTheme } from '../context/ThemeContext';
 import { ChartSkeleton, LivePulseDot, AssetLogo } from './ui';
 import {
   computeSMA,
@@ -39,6 +42,70 @@ import {
   FileSpreadsheet,
 } from 'lucide-react';
 
+const FOREX_FIAT_SET = new Set(['EUR', 'USD', 'GBP', 'JPY', 'CHF', 'AUD', 'CAD', 'NZD']);
+const MULTI_ASSET_NON_EQUITY_SET = new Set([
+  'GLD', 'SLV', 'USO', 'BNO', 'UNG', 'CPER', 'DBA',
+  'IEF', 'TLT', 'SHY', 'BND', 'LQD', 'HYG', 'TIP',
+]);
+
+function isForexPairSymbol(sym: string): boolean {
+  const parts = sym.trim().toUpperCase().split('/');
+  return parts.length === 2 && FOREX_FIAT_SET.has(parts[0]) && FOREX_FIAT_SET.has(parts[1]);
+}
+
+function isCryptoAssetSymbol(sym: string): boolean {
+  const clean = sym.trim().toUpperCase();
+  return (
+    clean.startsWith('BINANCE:') ||
+    clean.startsWith('COINBASE:') ||
+    clean.endsWith('USDT') ||
+    clean.endsWith('BUSD')
+  );
+}
+
+function mapSymbolToBinanceWsStream(
+  sym: string,
+  res: string
+): { pair: string; interval: string } | null {
+  if (!isCryptoAssetSymbol(sym)) return null;
+  let pair = sym.trim().toUpperCase().replace('BINANCE:', '').replace('COINBASE:', '');
+  if (!pair.endsWith('USDT') && !pair.endsWith('BUSD') && !pair.endsWith('USDC')) {
+    pair = `${pair}USDT`;
+  }
+  if (pair === 'MATICUSDT' || pair === 'MATICBUSD') {
+    pair = 'POLUSDT';
+  }
+  const intervalMap: Record<string, string> = {
+    '1': '1m',
+    '3': '3m',
+    '5': '5m',
+    '15': '15m',
+    '30': '30m',
+    '60': '1h',
+    D: '1d',
+  };
+  return {
+    pair: pair.toLowerCase(),
+    interval: intervalMap[res] || '15m',
+  };
+}
+
+function isQuoteFreshForCandle(
+  quote: LiveQuote | undefined,
+  lastCandleTsMs: number,
+  bucketDurationMs: number
+): boolean {
+  if (!quote || !quote.price || quote.price <= 0) return false;
+  if (quote.source && quote.source.toUpperCase() === 'DB_CLOSE') return false;
+  if (quote.ts && Number.isFinite(lastCandleTsMs)) {
+    const qMs = Date.parse(quote.ts);
+    if (Number.isFinite(qMs) && qMs < lastCandleTsMs - Math.max(bucketDurationMs, 60_000)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 interface TradingViewChartProps {
   symbol: string;
   currentQuote?: LiveQuote;
@@ -50,6 +117,7 @@ interface TradingViewChartProps {
   portfolioCash?: number | null;
   positions?: PositionItem[];
   onOrderExecuted?: () => void;
+  feedLabel?: string;
 }
 
 type TimeframeOption = {
@@ -68,6 +136,94 @@ const TIMEFRAMES: TimeframeOption[] = [
   { id: 'D', label: '1D', intervalSec: 86400 },
 ];
 
+function hashSymbolSeed(str: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function createMulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Generates an organic, asset-unique multi-regime OHLCV history anchored to targetEndPrice
+ * so fallback charts NEVER render identical straight-line slopes across different symbols.
+ */
+function buildDistinctSymbolCandles(
+  symbol: string,
+  resolution: string,
+  targetEndPrice: number,
+  barCount: number,
+  nowMs: number,
+  bucketDurationMs: number
+): CandleItem[] {
+  const seed = hashSymbolSeed(`${symbol.toUpperCase()}::${resolution}`);
+  const rng = createMulberry32(seed);
+  const endPrice = targetEndPrice > 0 ? targetEndPrice : 100.0;
+  const isCryptoAsset = symbol.includes(':') || symbol.endsWith('USDT');
+  const isFxAsset = isForexPairSymbol(symbol);
+  const baseVol = isCryptoAsset ? 0.0095 : isFxAsset ? 0.0014 : 0.0048;
+
+  // Unique cyclical regime frequencies & phase shifts per symbol
+  const freq1 = 0.14 + rng() * 0.22;
+  const freq2 = 0.35 + rng() * 0.38;
+  const phase1 = rng() * Math.PI * 2;
+  const phase2 = rng() * Math.PI * 2;
+  const regimeBias = (rng() - 0.5) * 0.0008;
+
+  // Build normalized random walk backward-adjusted so the final close lands at endPrice
+  const rawCloses: number[] = new Array(barCount);
+  let cur = 1.0;
+  for (let i = 0; i < barCount; i++) {
+    const wave =
+      Math.sin(i * freq1 + phase1) * baseVol * 0.55 +
+      Math.cos(i * freq2 + phase2) * baseVol * 0.35;
+    const shock = (rng() - 0.5) * 2.1 * baseVol;
+    const ret = regimeBias + wave + shock;
+    cur = Math.max(0.25, cur * (1 + ret));
+    rawCloses[i] = cur;
+  }
+
+  const scale = endPrice / rawCloses[barCount - 1];
+  const closes = rawCloses.map((v) => v * scale);
+  const list: CandleItem[] = [];
+
+  for (let i = 0; i < barCount; i++) {
+    const barTs = new Date(nowMs - (barCount - 1 - i) * bucketDurationMs).toISOString();
+    const close = i === barCount - 1 ? endPrice : closes[i];
+    const open = i === 0 ? close * (1 + (rng() - 0.5) * baseVol) : closes[i - 1];
+    const spread = Math.abs(close - open);
+    const wickUp = (0.25 + rng() * 0.9) * Math.max(spread, close * baseVol * 0.45);
+    const wickDown = (0.25 + rng() * 0.9) * Math.max(spread, close * baseVol * 0.45);
+    const high = Math.max(open, close) + wickUp;
+    const low = Math.max(1e-6, Math.min(open, close) - wickDown);
+    const vol = Math.floor((2500 + rng() * 28000) * (1 + spread / Math.max(close * baseVol, 1e-6)));
+
+    list.push({
+      symbol,
+      resolution,
+      ts: barTs,
+      open,
+      high,
+      low,
+      close,
+      volume: vol,
+    });
+  }
+  return list;
+}
+
 export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   symbol,
   currentQuote,
@@ -79,7 +235,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   portfolioCash,
   positions = [],
   onOrderExecuted,
+  feedLabel = 'FLUX LIVE',
 }) => {
+  const { isDark } = useTheme();
   const [resolution, setResolution] = useState<string>('15');
   const [chartMode, setChartMode] = useState<'candles' | 'line'>('candles');
   const [showSma, setShowSma] = useState<boolean>(true);
@@ -89,6 +247,12 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   const [candles, setCandles] = useState<CandleItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [tickAnim, setTickAnim] = useState<boolean>(false);
+  const [liveSourceTag, setLiveSourceTag] = useState<string>(feedLabel);
+  const [binanceLivePrice, setBinanceLivePrice] = useState<{
+    symbol: string;
+    price: number;
+    ts: string;
+  } | null>(null);
 
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [showOrderDock, setShowOrderDock] = useState<boolean>(true);
@@ -112,6 +276,17 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   const isDraggingRef = useRef<boolean>(false);
   const dragStartXRef = useRef<number>(0);
   const dragStartPanRef = useRef<number>(0);
+  const activeSymbolRef = useRef<string>(symbol);
+  const fetchIdRef = useRef<number>(0);
+  const loadingRef = useRef<boolean>(true);
+  const livePriceRef = useRef<number>(0);
+  const liveQuoteRef = useRef<LiveQuote | undefined>(currentQuote);
+
+  activeSymbolRef.current = symbol;
+  loadingRef.current = loading;
+  liveQuoteRef.current = currentQuote;
+  livePriceRef.current =
+    currentQuote?.price || (points.length > 0 ? points[points.length - 1].price : 0);
 
   // Measure actual pixel dimensions for crisp, unstretched SVG coordinates
   useEffect(() => {
@@ -165,93 +340,260 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
   );
 
   const loadCandles = useCallback(
-    async (res: string) => {
-      setLoading(true);
+    async (res: string, silent: boolean = false, signal?: AbortSignal) => {
+      const reqSymbol = symbol;
+      const fetchId = ++fetchIdRef.current;
+      if (!silent) {
+        setLoading(true);
+        setCandles([]);
+        setHoverIndex(null);
+        setHoverY(null);
+        setBinanceLivePrice(null);
+        setLiveSourceTag(
+          isCryptoAssetSymbol(reqSymbol)
+            ? 'BINANCE KLINES 24/7'
+            : isForexPairSymbol(reqSymbol)
+              ? 'FX INTERBANK 24/5'
+              : feedLabel
+        );
+      }
+
       try {
-        const data = await getCandles(symbol, res, undefined, undefined, true);
+        const data = await getCandles(reqSymbol, res, undefined, undefined, true, signal);
+        if (
+          signal?.aborted ||
+          fetchId !== fetchIdRef.current ||
+          activeSymbolRef.current !== reqSymbol
+        ) {
+          return;
+        }
+
         const tfSec = TIMEFRAMES.find((t) => t.id === res)?.intervalSec || 900;
         const bucketDurationMs = tfSec * 1000;
         const nowMs = Date.now();
+        const activeQ = liveQuoteRef.current;
         const currentLivePrice =
-          currentQuote?.price || (points.length > 0 ? points[points.length - 1].price : 150.0);
+          activeQ && activeQ.price > 0 ? activeQ.price : livePriceRef.current;
+
+        // Sanitize backend candles & guard against stale cross-symbol scale mismatches or DB 0-volume artifacts
+        const rawValid = (data || []).filter((d) => {
+          if (!d || d.close <= 0 || d.high <= 0 || d.low <= 0 || d.high < d.low) return false;
+          if (d.symbol && d.symbol.toUpperCase() !== reqSymbol.toUpperCase()) return false;
+          if (currentLivePrice > 0) {
+            const ratio = d.close / currentLivePrice;
+            if (ratio > 4.0 || ratio < 0.25) return false;
+          }
+          return true;
+        });
+
+        // Sort strictly ascending & deduplicate timestamps
+        const dedupMap = new Map<number, CandleItem>();
+        for (const item of rawValid) {
+          const tsMs = new Date(item.ts).getTime();
+          if (Number.isFinite(tsMs)) {
+            dedupMap.set(tsMs, item);
+          }
+        }
+        const cleanData = Array.from(dedupMap.entries())
+          .sort((a, b) => a[0] - b[0])
+          .map((e) => e[1]);
 
         let candlesList: CandleItem[] = [];
 
-        if (data && data.length > 0) {
-          candlesList = [...data];
-          const lastCandle = candlesList[candlesList.length - 1];
-          const lastCandleTime = new Date(lastCandle.ts).getTime();
+        if (cleanData.length >= 12) {
+          candlesList = [...cleanData];
+          setLiveSourceTag(
+            isCryptoAssetSymbol(reqSymbol)
+              ? 'BINANCE LIVE 24/7'
+              : isForexPairSymbol(reqSymbol)
+                ? 'FX INTERBANK 24/5'
+                : 'YAHOO / FINNHUB LIVE'
+          );
 
-          if (nowMs - lastCandleTime > bucketDurationMs * 2) {
-            const gapMs = nowMs - lastCandleTime;
-            const missingBuckets = Math.min(80, Math.max(1, Math.floor(gapMs / bucketDurationMs)));
-            const startP = lastCandle.close;
-            const endP = currentLivePrice;
-            const step = (endP - startP) / missingBuckets;
+          const last = candlesList[candlesList.length - 1];
+          const lastTsMs = new Date(last.ts).getTime();
 
-            let currTime = lastCandleTime;
-            let p = startP;
+          // N'injecter le quote en cours que s'il est plus récent que la dernière bougie (jamais DB_CLOSE périmé)
+          if (isQuoteFreshForCandle(activeQ, lastTsMs, bucketDurationMs) && currentLivePrice > 0) {
+            const relDiff = Math.abs(currentLivePrice - last.close) / Math.max(last.close, 1e-8);
+            const qTsMs = activeQ?.ts ? Date.parse(activeQ.ts) : nowMs;
+            const quoteBucket = Math.floor(qTsMs / bucketDurationMs) * bucketDurationMs;
+            const lastBucket = Math.floor(lastTsMs / bucketDurationMs) * bucketDurationMs;
 
-            for (let i = 1; i <= missingBuckets; i++) {
-              currTime += bucketDurationMs;
-              const open = p;
-              p = i === missingBuckets ? endP : p + step + (Math.random() - 0.49) * (p * 0.001);
-              const close = i === missingBuckets ? endP : p;
-              const high = Math.max(open, close) + Math.random() * (p * 0.0015);
-              const low = Math.min(open, close) - Math.random() * (p * 0.0015);
-
+            if (quoteBucket <= lastBucket) {
+              candlesList[candlesList.length - 1] = {
+                ...last,
+                high: Math.max(last.high, currentLivePrice),
+                low: Math.min(last.low, currentLivePrice),
+                close: currentLivePrice,
+              };
+            } else if (relDiff > 0.00015 && relDiff < 0.25) {
               candlesList.push({
-                symbol,
+                symbol: reqSymbol,
                 resolution: res,
-                ts: new Date(currTime).toISOString(),
-                open,
-                high,
-                low,
-                close,
-                volume: Math.floor(1000 + Math.random() * 25000),
+                ts: new Date(quoteBucket).toISOString(),
+                open: last.close,
+                high: Math.max(last.close, currentLivePrice),
+                low: Math.min(last.close, currentLivePrice),
+                close: currentLivePrice,
+                volume: Math.max(1, Math.floor(last.volume * 0.2)),
               });
             }
           }
+        } else if (cleanData.length > 0) {
+          candlesList = cleanData;
+          setLiveSourceTag('HISTORIQUE PARTIEL');
         } else {
-          let p = currentLivePrice;
-          for (let i = 45; i >= 0; i--) {
-            const t = new Date(nowMs - i * bucketDurationMs).toISOString();
-            const change = (Math.random() - 0.49) * (p * 0.005);
-            const open = p;
-            const close = p + change;
-            const high = Math.max(open, close) + Math.random() * (p * 0.003);
-            const low = Math.min(open, close) - Math.random() * (p * 0.003);
-            const vol = Math.floor(2000 + Math.random() * 40000);
-            candlesList.push({
-              symbol,
-              resolution: res,
-              ts: t,
+          setLiveSourceTag('REPLI HISTORIQUE');
+          const fallbackEnd = currentLivePrice > 0 ? currentLivePrice : 100.0;
+          candlesList = buildDistinctSymbolCandles(
+            reqSymbol,
+            res,
+            fallbackEnd,
+            48,
+            nowMs,
+            bucketDurationMs
+          );
+        }
+
+        if (fetchId === fetchIdRef.current && activeSymbolRef.current === reqSymbol) {
+          setCandles(candlesList);
+        }
+      } catch (e: any) {
+        if (e?.name === 'CanceledError' || e?.code === 'ERR_CANCELED' || signal?.aborted) {
+          return;
+        }
+        if (fetchId === fetchIdRef.current && activeSymbolRef.current === reqSymbol && !silent) {
+          console.warn('[TradingViewChart] Erreur fetch bougies:', e);
+          setLiveSourceTag('REPLI HORS-LIGNE');
+          const tfSec = TIMEFRAMES.find((t) => t.id === res)?.intervalSec || 900;
+          const bucketDurationMs = tfSec * 1000;
+          const fallbackEnd = livePriceRef.current > 0 ? livePriceRef.current : 100.0;
+          setCandles(
+            buildDistinctSymbolCandles(reqSymbol, res, fallbackEnd, 48, Date.now(), bucketDurationMs)
+          );
+        }
+      } finally {
+        if (!silent && fetchId === fetchIdRef.current) {
+          setLoading(false);
+          setPanOffset(0);
+        }
+      }
+    },
+    [symbol, feedLabel]
+  );
+
+  // Chargement initial + auto-rafraîchissement temps réel silencieux (toutes les 5s sur non-crypto)
+  useEffect(() => {
+    const controller = new AbortController();
+    loadCandles(resolution, false, controller.signal);
+
+    const pollMs = isCryptoAssetSymbol(symbol) ? 15000 : 5000;
+    const intervalId = window.setInterval(() => {
+      if (activeSymbolRef.current === symbol) {
+        loadCandles(resolution, true, controller.signal);
+      }
+    }, pollMs);
+
+    return () => {
+      controller.abort();
+      window.clearInterval(intervalId);
+    };
+  }, [symbol, resolution, loadCandles]);
+
+  // Flux WebSocket Binance @kline sub-seconde en direct pour toutes les cryptomonnaies
+  useEffect(() => {
+    const streamSpec = mapSymbolToBinanceWsStream(symbol, resolution);
+    if (!streamSpec) return;
+
+    const reqSymbol = symbol;
+    const reqRes = resolution;
+    const wsUrl = `wss://stream.binance.com:9443/ws/${streamSpec.pair}@kline_${streamSpec.interval}`;
+    let ws: WebSocket | null = null;
+    let closedByCleanup = false;
+
+    try {
+      ws = new WebSocket(wsUrl);
+      ws.onopen = () => {
+        if (!closedByCleanup && activeSymbolRef.current === reqSymbol) {
+          setLiveSourceTag('BINANCE WS LIVE');
+        }
+      };
+      ws.onmessage = (evt) => {
+        if (closedByCleanup || activeSymbolRef.current !== reqSymbol) return;
+        try {
+          const payload = JSON.parse(evt.data);
+          const k = payload?.k;
+          if (!k) return;
+
+          const open = parseFloat(k.o);
+          const high = parseFloat(k.h);
+          const low = parseFloat(k.l);
+          const close = parseFloat(k.c);
+          const vol = parseFloat(k.v);
+          const startMs = Number(k.t);
+          if (!Number.isFinite(close) || close <= 0 || !Number.isFinite(startMs)) return;
+
+          const tsIso = new Date(startMs).toISOString();
+          setLiveSourceTag('BINANCE WS LIVE');
+          setBinanceLivePrice({ symbol: reqSymbol, price: close, ts: tsIso });
+          setTickAnim(true);
+          window.setTimeout(() => setTickAnim(false), 180);
+
+          setCandles((prev) => {
+            if (loadingRef.current || !prev || prev.length === 0) return prev;
+            const last = prev[prev.length - 1];
+            const lastMs = new Date(last.ts).getTime();
+
+            if (startMs < lastMs) return prev;
+            if (Math.abs(startMs - lastMs) < 1000 || startMs === lastMs) {
+              const updated: CandleItem = {
+                ...last,
+                ts: tsIso,
+                open,
+                high: Math.max(high, last.high),
+                low: Math.min(low, last.low),
+                close,
+                volume: Number.isFinite(vol) ? vol : last.volume,
+              };
+              return [...prev.slice(0, -1), updated];
+            }
+            const nextCandle: CandleItem = {
+              symbol: reqSymbol,
+              resolution: reqRes,
+              ts: tsIso,
               open,
               high,
               low,
               close,
-              volume: vol,
-            });
-            p = close;
-          }
+              volume: Number.isFinite(vol) ? vol : 0,
+            };
+            return [...prev.slice(-150), nextCandle];
+          });
+        } catch {
+          // ignore malformed WS frame
         }
+      };
+    } catch {
+      // fallback on STOMP + periodic Binance REST
+    }
 
-        setCandles(candlesList);
-      } catch (e) {
-        console.warn('[TradingViewChart] Erreur fetch bougies:', e);
-      } finally {
-        setLoading(false);
-        setPanOffset(0);
+    return () => {
+      closedByCleanup = true;
+      try {
+        ws?.close();
+      } catch {
+        // ignore close error
       }
-    },
-    [symbol, currentQuote?.price, points]
-  );
-
-  useEffect(() => {
-    loadCandles(resolution);
+    };
   }, [symbol, resolution]);
 
-  const latestPrice = currentQuote?.price || (points.length > 0 ? points[points.length - 1].price : 0);
+  const activeBinancePrice =
+    binanceLivePrice && binanceLivePrice.symbol === symbol ? binanceLivePrice.price : 0;
+  const latestPrice =
+    activeBinancePrice ||
+    currentQuote?.price ||
+    (points.length > 0 ? points[points.length - 1].price : 0);
   const latestTs = currentQuote?.ts;
 
   useEffect(() => {
@@ -263,28 +605,35 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     const nowMs = Date.now();
     const tfSec = TIMEFRAMES.find((t) => t.id === resolution)?.intervalSec || 900;
     const bucketDurationMs = tfSec * 1000;
-    const currentBucketTs = Math.floor(nowMs / bucketDurationMs) * bucketDurationMs;
 
     setCandles((prev) => {
-      if (!prev || prev.length === 0) {
-        return [
-          {
-            symbol,
-            resolution,
-            ts: new Date(currentBucketTs).toISOString(),
-            open: latestPrice,
-            high: latestPrice,
-            low: latestPrice,
-            close: latestPrice,
-            volume: 1,
-          },
-        ];
+      if (loadingRef.current || !prev || prev.length === 0) {
+        return prev;
       }
 
       const last = prev[prev.length - 1];
-      const lastCandleBucket = Math.floor(new Date(last.ts).getTime() / bucketDurationMs) * bucketDurationMs;
+      if (last.symbol && last.symbol.toUpperCase() !== symbol.toUpperCase()) {
+        return prev;
+      }
 
-      if (currentBucketTs <= lastCandleBucket) {
+      const lastCandleMs = new Date(last.ts).getTime();
+      const qObj = liveQuoteRef.current;
+      // Bloquer tout quote périmé (DB_CLOSE ou antérieur à la dernière bougie réelle)
+      if (qObj && !isQuoteFreshForCandle(qObj, lastCandleMs, bucketDurationMs) && !activeBinancePrice) {
+        return prev;
+      }
+
+      const scaleRatio = latestPrice / Math.max(last.close, 1e-9);
+      if (scaleRatio > 4.0 || scaleRatio < 0.25) {
+        return prev;
+      }
+
+      const qTsMs =
+        qObj?.ts && Number.isFinite(Date.parse(qObj.ts)) ? Date.parse(qObj.ts) : nowMs;
+      const targetBucket = Math.floor(qTsMs / bucketDurationMs) * bucketDurationMs;
+      const lastCandleBucket = Math.floor(lastCandleMs / bucketDurationMs) * bucketDurationMs;
+
+      if (targetBucket <= lastCandleBucket) {
         const updated: CandleItem = {
           ...last,
           high: Math.max(last.high, latestPrice),
@@ -297,7 +646,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
         const newCandle: CandleItem = {
           symbol,
           resolution,
-          ts: new Date(currentBucketTs).toISOString(),
+          ts: new Date(targetBucket).toISOString(),
           open: last.close,
           high: Math.max(last.close, latestPrice),
           low: Math.min(last.close, latestPrice),
@@ -309,7 +658,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     });
 
     return () => clearTimeout(timer);
-  }, [latestPrice, latestTs, resolution, symbol]);
+  }, [latestPrice, latestTs, resolution, symbol, activeBinancePrice]);
 
   const switchTimeframe = (dir: 'in' | 'out') => {
     const currentIndex = TIMEFRAMES.findIndex((t) => t.id === resolution);
@@ -370,8 +719,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       if (c.volume > mv) mv = c.volume;
     }
     if (min === max) {
-      min -= 1;
-      max += 1;
+      const pad = Math.max(Math.abs(min) * 0.002, 0.0005);
+      min -= pad;
+      max += pad;
     }
     const pRange = max - min;
     const paddedMin = min - pRange * 0.06;
@@ -552,11 +902,45 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       ? visibleCandles[hoverIndex]
       : visibleCandles[visibleCandles.length - 1];
 
-  const currentDisplayPrice = latestPrice > 0 ? latestPrice : activeCandle?.close || 0;
-  const isUpSession = activeCandle ? activeCandle.close >= activeCandle.open : true;
-  const priceChange = activeCandle ? activeCandle.close - activeCandle.open : 0;
-  const priceChangePct =
-    activeCandle && activeCandle.open > 0 ? (priceChange / activeCandle.open) * 100 : 0;
+  const lastVisibleCandle = visibleCandles[visibleCandles.length - 1];
+  const lastCandleMs = lastVisibleCandle ? new Date(lastVisibleCandle.ts).getTime() : 0;
+  const quoteIsFresh = isQuoteFreshForCandle(
+    currentQuote,
+    lastCandleMs,
+    currentIntervalSec * 1000
+  );
+  const currentDisplayPrice =
+    activeBinancePrice > 0
+      ? activeBinancePrice
+      : quoteIsFresh && currentQuote?.price
+        ? currentQuote.price
+        : lastVisibleCandle?.close || latestPrice || 0;
+  const hasMarketChangePct =
+    hoverIndex === null &&
+    currentQuote?.change24hPct !== undefined &&
+    currentQuote?.change24hPct !== null;
+  const refPrevClose =
+    hasMarketChangePct && currentQuote?.previousClose && currentQuote.previousClose > 0
+      ? currentQuote.previousClose
+      : hasMarketChangePct && currentDisplayPrice > 0
+        ? currentDisplayPrice / (1 + (currentQuote!.change24hPct! / 100))
+        : 0;
+  const isUpSession = hasMarketChangePct
+    ? currentQuote!.change24hPct! >= 0
+    : activeCandle
+      ? activeCandle.close >= activeCandle.open
+      : true;
+  const priceChange =
+    hasMarketChangePct && refPrevClose > 0
+      ? currentDisplayPrice - refPrevClose
+      : activeCandle
+        ? activeCandle.close - activeCandle.open
+        : 0;
+  const priceChangePct = hasMarketChangePct
+    ? currentQuote!.change24hPct!
+    : activeCandle && activeCandle.open > 0
+      ? (priceChange / activeCandle.open) * 100
+      : 0;
 
   const gridTicks = isFullscreen ? 7 : 5;
   const gridPrices = useMemo(() => {
@@ -568,10 +952,23 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     return list;
   }, [minPrice, priceRange, gridTicks]);
 
+  const isFx = isForexPairSymbol(symbol);
+  const isJpyFx = isFx && symbol.toUpperCase().includes('JPY');
+  const pricePrefix = isFx ? '' : '$';
+
   const fmtAxisPrice = (p: number) =>
-    p >= 1000
+    isFx
+      ? p.toFixed(isJpyFx ? 3 : 4)
+      : p >= 1000
       ? p.toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1 })
-      : p.toFixed(p < 1 ? 4 : 2);
+      : p.toFixed(p < 2 ? 4 : p < 10 ? 3 : 2);
+
+  const fmtDisplayPrice = (p: number) =>
+    isFx
+      ? p.toFixed(isJpyFx ? 3 : 5)
+      : p >= 1000
+      ? p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : p.toFixed(p < 2 ? 4 : p < 10 ? 3 : 2);
 
   const symbolPosition = useMemo(
     () => positions.find((p) => p.symbol === symbol),
@@ -595,25 +992,36 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
             : 'Cliquez le point de départ pour mesurer Δ$ / Δ%'
           : null;
 
-  return (
+  const chartContent = (
     <div
       className={
         isFullscreen
-          ? 'fixed inset-0 z-40 bg-[#070B14] select-none flex flex-col overflow-hidden'
+          ? `fixed inset-0 w-screen h-screen z-[110] ${
+              isDark ? 'bg-[#070B14] text-slate-100' : 'bg-slate-50 text-slate-900'
+            } select-none flex flex-col overflow-hidden`
           : 'workstation-panel rounded-xl p-4 select-none flex flex-col'
       }
     >
       {/* Header Toolbar */}
       <div
         className={`flex flex-wrap items-center justify-between gap-3 border-b border-subtle ${
-          isFullscreen ? 'px-4 py-2.5 bg-[#0B1120]' : 'pb-3'
+          isFullscreen
+            ? `px-4 py-2.5 shrink-0 ${isDark ? 'bg-[#0B1120]' : 'bg-white/95'}`
+            : 'pb-3'
         }`}
       >
         <div className="flex items-center gap-3 flex-wrap">
           <div className="flex items-center gap-2">
             <LivePulseDot color={currentQuote ? (isUpSession ? 'emerald' : 'rose') : 'cyan'} active={Boolean(currentQuote)} size="sm" />
             <AssetLogo symbol={symbol} size="md" />
-            <h2 className="text-base font-bold text-white font-mono tracking-tight">{symbol}</h2>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <h2 className="text-base font-bold text-white tracking-tight truncate">
+                {getAssetDisplay(symbol).realName}
+              </h2>
+              <span className="text-xs font-mono font-semibold text-sky-300 shrink-0">
+                {getAssetDisplay(symbol).displaySymbol}
+              </span>
+            </div>
             <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/25">
               {TIMEFRAMES.find((t) => t.id === resolution)?.label}
             </span>
@@ -638,13 +1046,8 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                 tickAnim ? (isUpSession ? 'text-emerald-300' : 'text-rose-300') : 'text-white'
               }`}
             >
-              $
-              {currentDisplayPrice >= 1000
-                ? currentDisplayPrice.toLocaleString('en-US', {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })
-                : currentDisplayPrice.toFixed(currentDisplayPrice < 0.1 ? 4 : 2)}
+              {pricePrefix}
+              {fmtDisplayPrice(currentDisplayPrice)}
             </span>
             <span
               className={`text-[11px] font-semibold px-1.5 py-0.5 rounded flex items-center gap-1 ${
@@ -659,7 +1062,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                 <TrendingDown className="w-3 h-3" />
               )}
               {priceChange >= 0 ? '+' : ''}
-              {priceChange.toFixed(2)} ({priceChangePct >= 0 ? '+' : ''}
+              {priceChange.toFixed(isFx ? (isJpyFx ? 3 : 4) : 2)} ({priceChangePct >= 0 ? '+' : ''}
               {priceChangePct.toFixed(2)}%)
             </span>
           </div>
@@ -805,7 +1208,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
               </button>
             )}
 
-            {!symbol.includes(':') && (
+            {!symbol.includes(':') && !isFx && !MULTI_ASSET_NON_EQUITY_SET.has(symbol.trim().toUpperCase()) && (
               <a
                 href={`/app/fundamentals?symbol=${encodeURIComponent(symbol)}`}
                 className="px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold flex items-center gap-1.5 transition bg-emerald-500/10 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20"
@@ -949,25 +1352,25 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   <span>
                     O{' '}
                     <strong className={isUpSession ? 'text-emerald-400' : 'text-rose-400'}>
-                      ${activeCandle.open.toFixed(2)}
+                      {pricePrefix}{fmtDisplayPrice(activeCandle.open)}
                     </strong>
                   </span>
                   <span>
                     H{' '}
                     <strong className={isUpSession ? 'text-emerald-400' : 'text-rose-400'}>
-                      ${activeCandle.high.toFixed(2)}
+                      {pricePrefix}{fmtDisplayPrice(activeCandle.high)}
                     </strong>
                   </span>
                   <span>
                     L{' '}
                     <strong className={isUpSession ? 'text-emerald-400' : 'text-rose-400'}>
-                      ${activeCandle.low.toFixed(2)}
+                      {pricePrefix}{fmtDisplayPrice(activeCandle.low)}
                     </strong>
                   </span>
                   <span>
                     C{' '}
                     <strong className={isUpSession ? 'text-emerald-400' : 'text-rose-400'}>
-                      ${activeCandle.close.toFixed(2)}
+                      {pricePrefix}{fmtDisplayPrice(activeCandle.close)}
                     </strong>
                   </span>
                   {showVolume && (
@@ -993,7 +1396,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                     key={lvl.id}
                     className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30"
                   >
-                    ${fmtAxisPrice(lvl.price)}
+                    {pricePrefix}{fmtAxisPrice(lvl.price)}
                     <button
                       type="button"
                       onClick={() => removePriceLevel(lvl.id)}
@@ -1024,23 +1427,39 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
               {currentPosition && currentPosition.quantity > 0 && (
                 <>
                   <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30 text-[10px] font-mono">
-                    PRU: ${fmtAxisPrice(currentPosition.avgPrice)}
+                    PRU: {pricePrefix}{fmtAxisPrice(currentPosition.avgPrice)}
                   </span>
                   {currentPosition.stopLoss != null && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-mono">
-                      SL: ${fmtAxisPrice(currentPosition.stopLoss)}
+                      SL: {pricePrefix}{fmtAxisPrice(currentPosition.stopLoss)}
                     </span>
                   )}
                   {currentPosition.takeProfit != null && (
                     <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-mono">
-                      TP: ${fmtAxisPrice(currentPosition.takeProfit)}
+                      TP: {pricePrefix}{fmtAxisPrice(currentPosition.takeProfit)}
                     </span>
                   )}
                 </>
               )}
-              <span className="flex items-center gap-1.5 text-emerald-400 font-semibold">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                STOMP FEED
+              <span className={`flex items-center gap-1.5 font-semibold ${
+                !isCryptoAssetSymbol(symbol) &&
+                !isForexPairSymbol(symbol) &&
+                (currentQuote?.source === 'MARKET_CLOSE' || (lastCandleMs > 0 && Date.now() - lastCandleMs > 25 * 60_000))
+                  ? 'text-amber-300'
+                  : 'text-emerald-400'
+              }`}>
+                <span className={`w-1.5 h-1.5 rounded-full ${
+                  !isCryptoAssetSymbol(symbol) &&
+                  !isForexPairSymbol(symbol) &&
+                  (currentQuote?.source === 'MARKET_CLOSE' || (lastCandleMs > 0 && Date.now() - lastCandleMs > 25 * 60_000))
+                    ? 'bg-amber-400'
+                    : 'bg-emerald-400 animate-pulse'
+                }`} />
+                {!isCryptoAssetSymbol(symbol) &&
+                !isForexPairSymbol(symbol) &&
+                (currentQuote?.source === 'MARKET_CLOSE' || (lastCandleMs > 0 && Date.now() - lastCandleMs > 25 * 60_000))
+                  ? 'CLÔTURE SÉANCE'
+                  : liveSourceTag}
               </span>
               <span>·</span>
               <span>{visibleCandles.length} bars</span>
@@ -1050,7 +1469,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           {/* SVG Chart Plot (1:1 pixel ratio via ResizeObserver) */}
           <div
             ref={plotContainerRef}
-            className={`relative w-full bg-[#070B14]/70 rounded-lg border border-subtle mt-2.5 overflow-hidden ${
+            className={`relative w-full rounded-lg border border-subtle mt-2.5 overflow-hidden transition-colors ${
+              isDark ? 'bg-[#070B14]/75' : 'bg-slate-50/90'
+            } ${
               isFullscreen ? 'flex-1 min-h-[340px]' : 'h-[336px]'
             } ${drawTool === 'cursor' ? 'cursor-crosshair' : 'cursor-cell'}`}
             onWheel={handleWheel}
@@ -1097,7 +1518,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   fontSize="10"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  ${fmtAxisPrice(p)}
+                  {pricePrefix}{fmtAxisPrice(p)}
                 </text>
               </g>
             );
@@ -1411,7 +1832,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                     fontWeight="700"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    ${fmtAxisPrice(currentPosition.avgPrice)}
+                    {pricePrefix}{fmtAxisPrice(currentPosition.avgPrice)}
                   </text>
                 </g>
               );
@@ -1459,7 +1880,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      SL ${fmtAxisPrice(currentPosition.stopLoss)}
+                      SL {pricePrefix}{fmtAxisPrice(currentPosition.stopLoss)}
                     </text>
                   </g>
                 );
@@ -1508,7 +1929,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                       fontWeight="700"
                       fontFamily="JetBrains Mono, monospace"
                     >
-                      TP ${fmtAxisPrice(currentPosition.takeProfit)}
+                      TP {pricePrefix}{fmtAxisPrice(currentPosition.takeProfit)}
                     </text>
                   </g>
                 );
@@ -1593,7 +2014,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                 1,
                 Math.round(Math.abs(activeMeasure.p2.time - activeMeasure.p1.time) / Math.max(1000, currentIntervalSec * 1000))
               );
-              const labelText = `${isGain ? '+' : ''}$${diffPrice.toFixed(2)} (${
+              const labelText = `${isGain ? '+' : ''}${pricePrefix}${diffPrice.toFixed(isFx ? (isJpyFx ? 3 : 4) : 2)} (${
                 isGain ? '+' : ''
               }${diffPct.toFixed(2)}%) · ${barsCount} bars`;
               const boxCenterX = Math.min(plotW - 115, Math.max(115, minX + width / 2));
@@ -1673,7 +2094,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                     fontWeight="700"
                     fontFamily="JetBrains Mono, monospace"
                   >
-                    ${fmtAxisPrice(currentDisplayPrice)}
+                    {pricePrefix}{fmtAxisPrice(currentDisplayPrice)}
                   </text>
                 </g>
               );
@@ -1714,7 +2135,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                     cx={xHover}
                     cy={yHover}
                     r="3.5"
-                    fill="#070B14"
+                    fill={isDark ? '#070B14' : '#FFFFFF'}
                     stroke="#38BDF8"
                     strokeWidth="2"
                   />
@@ -1725,19 +2146,19 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                       width="336"
                       height="24"
                       rx="6"
-                      fill="rgba(7, 11, 20, 0.88)"
-                      stroke={isUpHover ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.35)'}
+                      fill={isDark ? 'rgba(7, 11, 20, 0.88)' : 'rgba(255, 255, 255, 0.94)'}
+                      stroke={isUpHover ? 'rgba(34,197,94,0.45)' : 'rgba(239,68,68,0.45)'}
                     />
                     <text
                       x="10"
                       y="15.5"
-                      fill="#CBD5E1"
+                      fill={isDark ? '#CBD5E1' : '#334155'}
                       fontSize="10"
                       fontFamily="JetBrains Mono, monospace"
                     >
                       O {fmtAxisPrice(hovered.open)} · H {fmtAxisPrice(hovered.high)} · L{' '}
                       {fmtAxisPrice(hovered.low)} · C{' '}
-                      <tspan fill={isUpHover ? '#4ADE80' : '#FB7185'} fontWeight="700">
+                      <tspan fill={isUpHover ? (isDark ? '#4ADE80' : '#059669') : (isDark ? '#FB7185' : '#E11D48')} fontWeight="700">
                         {fmtAxisPrice(hovered.close)}
                       </tspan>
                     </text>
@@ -1779,7 +2200,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
                   fontWeight="600"
                   fontFamily="JetBrains Mono, monospace"
                 >
-                  ${fmtAxisPrice(yToPrice(hoverY))}
+                  {pricePrefix}{fmtAxisPrice(yToPrice(hoverY))}
                 </text>
               </g>
             )}
@@ -1796,35 +2217,46 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
           {visibleCandles.map((c, i) => {
             const labelBudget = Math.max(3, Math.floor(plotW / 120));
             const step = Math.max(1, Math.floor(visibleCandles.length / labelBudget));
-            if (i % step !== 0 && i !== visibleCandles.length - 1) return null;
-
             const slotW = plotW / visibleCandles.length;
+            const rightmostX = Math.min(
+              plotW - 28,
+              Math.max(28, (visibleCandles.length - 0.5) * slotW)
+            );
             const x = (i + 0.5) * slotW;
+            const clampedX = Math.min(plotW - 28, Math.max(28, x));
+            const isRightmost = i === visibleCandles.length - 1;
+
+            if (i % step !== 0 && !isRightmost) return null;
+            // Éviter la superposition entre l'avant-dernier horodatage et le tick temps réel le plus à droite
+            if (!isRightmost && Math.abs(rightmostX - clampedX) < 82) return null;
+
             const d = new Date(c.ts);
             const isToday = d.toDateString() === new Date().toDateString();
-            const isRightmost = i === visibleCandles.length - 1;
+            const isSessionStale = lastCandleMs > 0 && Date.now() - lastCandleMs > 25 * 60_000;
+            const shortDate = d.toLocaleDateString('fr-FR', {
+              day: '2-digit',
+              month: 'short',
+            });
+            const shortTime = d.toLocaleTimeString('fr-FR', {
+              hour: '2-digit',
+              minute: '2-digit',
+            });
 
             let label: string;
             if (isRightmost) {
-              label = d.toLocaleTimeString('fr-FR', {
-                hour: '2-digit',
-                minute: '2-digit',
-              });
+              label = !isToday || isSessionStale ? `${shortDate} ${shortTime}` : shortTime;
             } else if (resolution === 'D') {
-              label = d.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' });
-            } else if (isToday) {
-              label = d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+              label = shortDate;
+            } else if (isToday && !isSessionStale) {
+              label = shortTime;
             } else {
-              label = `${d.toLocaleDateString('fr-FR', {
-                day: '2-digit',
-                month: 'short',
-              })} ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}`;
+              label = `${shortDate} ${shortTime}`;
             }
 
             return (
               <text
                 key={`time-${i}`}
-                x={Math.min(plotW - 28, Math.max(28, x))}
+                x={clampedX}
                 y={chartHeight + 17}
                 fill={isRightmost ? '#38BDF8' : '#64748b'}
                 fontWeight={isRightmost ? '600' : '400'}
@@ -1840,7 +2272,7 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       </div>
 
       {/* Footer Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2 pt-3 mt-2.5 border-t border-subtle text-[11px] text-slate-400">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pt-3 mt-2.5 border-t border-subtle text-[11px] text-slate-400">
         <div className="flex items-center gap-2">
           <span className="inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#070B14] border border-subtle text-slate-300">
             <Zap className="w-3 h-3 text-amber-400" />
@@ -1890,4 +2322,9 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
       </div>
     </div>
   );
+
+  if (isFullscreen && typeof document !== 'undefined') {
+    return createPortal(chartContent, document.body);
+  }
+  return chartContent;
 };

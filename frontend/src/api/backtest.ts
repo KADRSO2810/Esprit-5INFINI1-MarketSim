@@ -1,16 +1,24 @@
 import api from './axios';
 
+export type BacktestStrategy = 'SMA_CROSS' | 'RSI_MEAN_REVERSION' | 'BOLLINGER_BANDS';
+
+export interface BacktestParams {
+  fast?: number;
+  slow?: number;
+  period?: number;
+  oversold?: number;
+  overbought?: number;
+  stdDev?: number;
+  [key: string]: unknown;
+}
+
 export interface BacktestRequest {
   symbol: string;
   resolution: string; // "1", "5", "15", "60", "D"
   fromEpochSec: number;
   toEpochSec: number;
-  strategy?: string;
-  params: {
-    fast: number;
-    slow: number;
-    [key: string]: unknown;
-  };
+  strategy: BacktestStrategy | string;
+  params: BacktestParams;
   initialCash: number;
 }
 
@@ -21,11 +29,7 @@ export interface BacktestRunResponse {
   fromTs: string;
   toTs: string;
   strategy: string;
-  params: {
-    fast?: number;
-    slow?: number;
-    [key: string]: unknown;
-  };
+  params: BacktestParams;
   initialCash: number;
   status: 'QUEUED' | 'RUNNING' | 'DONE' | 'FAILED';
   errorMessage?: string;

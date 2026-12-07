@@ -23,6 +23,7 @@ public class StrategyDto {
     private String name;
     private StrategyType strategyType;
     private List<String> symbols;
+    private Boolean syncWithPortfolio;
     private String resolution;
     private Map<String, Object> params;
     private StrategyMode mode;

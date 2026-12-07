@@ -13,8 +13,8 @@ const LOADING_MESSAGES = [
 ];
 
 const SUBSYSTEMS = [
-  { label: 'JWT Auth Session', icon: Lock, delay: 0 },
-  { label: 'STOMP Live Feed', icon: Radio, delay: 22 },
+  { label: 'Session Sécurisée', icon: Lock, delay: 0 },
+  { label: 'Flux Marché Live', icon: Radio, delay: 22 },
   { label: 'VaR & Risk Engine', icon: ShieldCheck, delay: 48 },
   { label: 'FinBERT & SHAP AI', icon: Brain, delay: 72 },
 ];
@@ -106,7 +106,7 @@ export const MarketLoadingScreen: React.FC<MarketLoadingScreenProps> = ({
                 </div>
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#0B1220]/85 border border-subtle text-slate-300 backdrop-blur-sm">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  <span>{dashboardReady ? 'FLUX SYNCHRONISÉ' : 'CONNEXION STOMP…'}</span>
+                  <span>{dashboardReady ? 'FLUX SYNCHRONISÉ' : 'CONNEXION LIVE…'}</span>
                 </div>
               </div>
             </div>

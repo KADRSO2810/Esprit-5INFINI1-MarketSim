@@ -14,6 +14,8 @@ public interface StrategySignalRepository extends JpaRepository<StrategySignal, 
 
     List<StrategySignal> findByStrategyOrderByTsDesc(Strategy strategy, Pageable pageable);
 
+    List<StrategySignal> findByStrategyOrderByTsAsc(Strategy strategy);
+
     List<StrategySignal> findByStrategyIdOrderByTsDesc(Long strategyId, Pageable pageable);
 
     Optional<StrategySignal> findTopByStrategyAndSymbolOrderByTsDesc(Strategy strategy, String symbol);

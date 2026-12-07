@@ -48,8 +48,16 @@ export const useMarketWebSocket = (options?: UseMarketWebSocketOptions) => {
     setQuotes((prev) => {
       const next = { ...prev };
       initialQuotes.forEach((q) => {
-        if (!next[q.symbol]) {
-          next[q.symbol] = { ...q, flash: null };
+        if (
+          !next[q.symbol] ||
+          next[q.symbol].source === 'DB_CLOSE' ||
+          (q.change24hPct !== undefined && next[q.symbol].change24hPct === undefined)
+        ) {
+          next[q.symbol] = {
+            ...q,
+            changePercent: q.change24hPct ?? next[q.symbol]?.changePercent,
+            flash: null,
+          };
         }
       });
       return next;
@@ -87,21 +95,40 @@ export const useMarketWebSocket = (options?: UseMarketWebSocketOptions) => {
 
             setQuotes((prev) => {
               const current = prev[quote.symbol];
-              let change = 0;
-              let changePercent = 0;
+              const previousClose = quote.previousClose ?? current?.previousClose;
+              let change = current?.change ?? 0;
+              let changePercent =
+                quote.change24hPct !== undefined && quote.change24hPct !== null
+                  ? quote.change24hPct
+                  : current?.change24hPct ?? current?.changePercent ?? 0;
               let flash: 'up' | 'down' | null = null;
 
+              if (previousClose && previousClose > 0) {
+                change = quote.price - previousClose;
+                if (quote.change24hPct === undefined || quote.change24hPct === null) {
+                  changePercent = (change / previousClose) * 100;
+                }
+              }
+
               if (current && current.price > 0) {
-                change = quote.price - current.price;
-                changePercent = (change / current.price) * 100;
-                if (change > 0) flash = 'up';
-                else if (change < 0) flash = 'down';
+                const tickDiff = quote.price - current.price;
+                if (!previousClose && tickDiff !== 0) {
+                  change = tickDiff;
+                  changePercent = (tickDiff / current.price) * 100;
+                }
+                if (tickDiff > 0) flash = 'up';
+                else if (tickDiff < 0) flash = 'down';
               }
 
               return {
                 ...prev,
                 [quote.symbol]: {
                   ...quote,
+                  previousClose,
+                  change24hPct:
+                    quote.change24hPct !== undefined && quote.change24hPct !== null
+                      ? quote.change24hPct
+                      : current?.change24hPct,
                   change,
                   changePercent,
                   flash,

@@ -30,6 +30,7 @@ public class PlatformOverviewDto {
     public static class UserSummaryDto {
         private Long id;
         private String email;
+        private String pseudo;
         private String role;
         private LocalDateTime createdAt;
     }

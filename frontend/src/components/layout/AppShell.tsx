@@ -2,13 +2,22 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
-import { CommandPalette, LivePulseDot, LiveMarketTickerTape, FinancialAtmosphereBackground } from '../ui';
+import { useTheme } from '../../context/ThemeContext';
+import {
+  CommandPalette,
+  LivePulseDot,
+  LiveMarketTickerTape,
+  FinancialAtmosphereBackground,
+  ThemeToggle,
+} from '../ui';
 import { usePageTransition } from '../motion';
 import {
   TrendingUp,
   BarChart3,
   Bot,
   Newspaper,
+  BookOpen,
+  Shield,
   ShieldAlert,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,7 +27,6 @@ import {
   Radio,
   Clock,
   ChevronRight,
-  ExternalLink,
   Activity,
   Command,
   FileSpreadsheet,
@@ -27,7 +35,20 @@ import {
   GraduationCap,
   Flame,
   Swords,
+  Wallet,
+  MessageCircle,
+  MessageSquareWarning,
+  Settings,
 } from 'lucide-react';
+import { FloatingChatBubble } from '../social/FloatingChatBubble';
+import { MarketSimChatbotWidget } from '../assistant/MarketSimChatbotWidget';
+import { ReclamationNotificationBubble } from '../reclamation/ReclamationNotificationBubble';
+import { MarketSimMailboxModal } from '../mail/MarketSimMailboxModal';
+import {
+  loadUserPreferences,
+  UserPreferences,
+  UserSettingsModal,
+} from '../settings/UserSettingsModal';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -50,11 +71,13 @@ interface NavItem {
   icon: React.ComponentType<{ className?: string }>;
   matchPrefix?: string;
   accent?: string;
+  traderOnly?: boolean;
 }
 
 interface NavSection {
   group: string;
   adminOnly?: boolean;
+  traderOnly?: boolean;
   items: NavItem[];
 }
 
@@ -63,6 +86,7 @@ const NAV_SECTIONS: NavSection[] = [
     group: 'Overview & Trading',
     items: [
       { to: '/app', label: 'Terminal Live', icon: Activity, accent: 'text-sky-400' },
+      { to: '/app/wallet', label: 'Mon Portefeuille', icon: Wallet, matchPrefix: '/app/wallet', accent: 'text-emerald-400' },
       { to: '/app/markets', label: 'Marchés Multi-Actifs', icon: Globe, matchPrefix: '/app/markets', accent: 'text-amber-400' },
     ],
   },
@@ -71,6 +95,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/app/backtesting', label: 'Backtesting', icon: BarChart3, matchPrefix: '/app/backtesting', accent: 'text-blue-400' },
       { to: '/app/strategies', label: 'Strategy Lab', icon: Bot, matchPrefix: '/app/strategies', accent: 'text-violet-400' },
+      { to: '/app/structurer', label: 'Structureur Anti-Pertes', icon: Shield, matchPrefix: '/app/structurer', accent: 'text-emerald-400' },
     ],
   },
   {
@@ -78,6 +103,7 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/app/signals', label: 'Signaux Experts (VIP)', icon: Radio, matchPrefix: '/app/signals', accent: 'text-amber-400' },
       { to: '/app/news', label: 'News & FinBERT', icon: Newspaper, matchPrefix: '/app/news', accent: 'text-cyan-400' },
+      { to: '/app/journal', label: 'Journal des Marchés', icon: BookOpen, matchPrefix: '/app/journal', accent: 'text-amber-300' },
       { to: '/app/stress-testing', label: 'AI Stress Testing', icon: ShieldAlert, matchPrefix: '/app/stress-testing', accent: 'text-violet-400' },
     ],
   },
@@ -104,6 +130,13 @@ const NAV_SECTIONS: NavSection[] = [
     items: [
       { to: '/app/arena', label: 'Flash Crash Arena', icon: Flame, matchPrefix: '/app/arena', accent: 'text-rose-400' },
       { to: '/app/duels', label: 'Duels 1v1 Blind Replay', icon: Swords, matchPrefix: '/app/duels', accent: 'text-cyan-400' },
+    ],
+  },
+  {
+    group: 'Communauté & Support',
+    items: [
+      { to: '/app/messages', label: 'Messagerie & Amis', icon: MessageCircle, matchPrefix: '/app/messages', accent: 'text-sky-400' },
+      { to: '/app/reclamations', label: 'Réclamations', icon: MessageSquareWarning, matchPrefix: '/app/reclamations', accent: 'text-amber-400', traderOnly: true },
     ],
   },
   {
@@ -146,6 +179,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   maxWidthClass = 'max-w-[1680px]',
 }) => {
   const { user, logout } = useAuth();
+  const { isDark } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
   const { isTransitioning } = usePageTransition();
@@ -155,6 +189,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   });
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mailboxOpen, setMailboxOpen] = useState(false);
+  const [userPrefs, setUserPrefs] = useState<UserPreferences>(() => loadUserPreferences());
 
   useEffect(() => {
     setMobileOpen(false);
@@ -195,13 +232,21 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   const marketSession = getUSMarketSession();
-  const initials = user?.email ? user.email.slice(0, 2).toUpperCase() : 'TR';
+  const initials = user?.pseudo
+    ? user.pseudo.slice(0, 2).toUpperCase()
+    : user?.email
+    ? user.email.slice(0, 2).toUpperCase()
+    : 'TR';
 
   const renderSidebarContent = (isMobile = false) => {
     const isCompact = collapsed && !isMobile;
 
     return (
-      <div className="flex flex-col h-full bg-[#0B1220] border-r border-subtle select-none">
+      <div
+        className={`flex flex-col h-full border-r border-subtle select-none transition-colors duration-200 ${
+          isDark ? 'bg-[#0B1220]/96' : 'bg-white/96'
+        }`}
+      >
         {/* Brand Header */}
         <div
           className={`h-14 flex items-center border-b border-subtle px-3.5 ${
@@ -209,7 +254,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           }`}
         >
           <Link to="/app" className="flex items-center gap-2.5 min-w-0 group">
-            <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500/20 to-violet-500/20 border border-sky-500/35 flex items-center justify-center shrink-0 shadow-glow-cyan group-hover:border-sky-400/70 transition-all">
+            <div className="relative w-8 h-8 rounded-lg bg-gradient-to-br from-sky-500/25 to-violet-500/25 border border-sky-500/40 flex items-center justify-center shrink-0 shadow-glow-cyan group-hover:border-sky-400/80 transition-colors">
               <TrendingUp className="w-4 h-4 text-sky-400" />
             </div>
             {!isCompact && (
@@ -271,7 +316,9 @@ export const AppShell: React.FC<AppShellProps> = ({
               )}
 
               <div className="space-y-1">
-                {sec.items.map((item) => {
+                {sec.items
+                  .filter((item) => !item.traderOnly || user?.role !== 'ADMIN')
+                  .map((item) => {
                   const Icon = item.icon;
                   const active = isActive(item);
                   return (
@@ -302,13 +349,17 @@ export const AppShell: React.FC<AppShellProps> = ({
                       )}
 
                       <Icon
-                        className={`w-4 h-4 shrink-0 transition-transform duration-150 group-hover:scale-105 ${
+                        className={`w-4 h-4 shrink-0 transition-transform duration-200 group-hover:scale-110 ${
                           active
                             ? item.accent || 'text-sky-400'
                             : 'text-slate-400 group-hover:text-slate-200'
                         }`}
                       />
-                      {!isCompact && <span className="truncate">{item.label}</span>}
+                      {!isCompact && (
+                        <span className="truncate transition-transform duration-150 group-hover:translate-x-0.5">
+                          {item.label}
+                        </span>
+                      )}
 
                       {/* Tooltip in collapsed mode */}
                       {isCompact && (
@@ -342,21 +393,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             </button>
           )}
 
-          {!isCompact && (
-            <a
-              href="http://localhost:8081/swagger-ui/index.html"
-              target="_blank"
-              rel="noreferrer"
-              className="flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] text-slate-400 hover:text-slate-200 hover:bg-[#101A2B] transition"
-            >
-              <span className="flex items-center gap-2">
-                <ExternalLink className="w-3.5 h-3.5 text-slate-500" />
-                API Swagger
-              </span>
-              <span className="font-mono text-[9px] text-slate-500">:8081</span>
-            </a>
-          )}
-
           <div
             className={`flex items-center gap-2.5 p-2 rounded-xl bg-[#101A2B] border border-subtle hover:border-strong transition-colors ${
               isCompact ? 'justify-center flex-col py-2.5' : ''
@@ -367,7 +403,10 @@ export const AppShell: React.FC<AppShellProps> = ({
             </div>
             {!isCompact && (
               <div className="flex-1 min-w-0">
-                <p className="text-xs font-medium text-slate-200 truncate">
+                <p className="text-xs font-bold font-mono text-sky-300 truncate">
+                  @{user?.pseudo || user?.email?.split('@')[0] || 'trader'}
+                </p>
+                <p className="text-[10px] text-slate-400 truncate">
                   {user?.email || 'Trader'}
                 </p>
                 <div className="flex items-center gap-1.5 mt-0.5">
@@ -398,7 +437,11 @@ export const AppShell: React.FC<AppShellProps> = ({
   };
 
   return (
-    <div className="min-h-screen flex bg-[#070B14] text-slate-100">
+    <div
+      className={`min-h-screen flex bg-transparent transition-colors duration-300 ${
+        isDark ? 'text-slate-100' : 'text-slate-900'
+      }`}
+    >
       {/* Desktop Sticky Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-200 ease-out z-30 ${
@@ -529,8 +572,12 @@ export const AppShell: React.FC<AppShellProps> = ({
                 </>
               ) : (
                 <>
-                  <Clock className="w-3 h-3 text-slate-500" />
-                  <span>NYSE FERMÉ</span>
+                  <Clock className="w-3 h-3 text-slate-400" />
+                  <span>
+                    {marketSession.holidayName
+                      ? `NYSE FERMÉ · ${marketSession.holidayName}`
+                      : 'NYSE FERMÉ'}
+                  </span>
                 </>
               )}
             </div>
@@ -550,7 +597,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   <Radio className="w-3 h-3 text-rose-400" />
                 )}
                 <span className="hidden sm:inline">
-                  {wsStatus.label || (wsStatus.connected ? 'STOMP LIVE' : 'OFFLINE')}
+                  {wsStatus.label || (wsStatus.connected ? 'EN DIRECT' : 'HORS LIGNE')}
                 </span>
               </div>
             )}
@@ -569,12 +616,24 @@ export const AppShell: React.FC<AppShellProps> = ({
               <span>K</span>
             </button>
 
+            <ThemeToggle />
+
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center justify-center p-2 rounded-lg bg-[#101A2B] hover:bg-[#192841] border border-subtle text-slate-300 hover:text-sky-300 transition"
+              title="Paramètres & Réglages"
+              aria-label="Paramètres et réglages"
+            >
+              <Settings className="w-4 h-4" />
+            </button>
+
             {topbarActions}
           </div>
         </header>
 
         {/* Live Market Institutional Ticker Tape */}
-        <LiveMarketTickerTape />
+        {userPrefs.showTickerTape && <LiveMarketTickerTape />}
 
         {/* Ambient Financial Atmosphere FX (Floating Currency Glyphs & Grid Glow) */}
         <FinancialAtmosphereBackground />
@@ -587,6 +646,29 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Global Command Palette */}
       <CommandPalette isOpen={paletteOpen} onClose={() => setPaletteOpen(false)} />
+
+      {/* Unified User Settings & Trader Mailbox Modals */}
+      <UserSettingsModal
+        isOpen={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        sidebarCollapsed={collapsed}
+        onToggleSidebarCollapsed={toggleCollapse}
+        preferences={userPrefs}
+        onUpdatePreferences={setUserPrefs}
+        onOpenTraderMailbox={user?.role !== 'ADMIN' ? () => setMailboxOpen(true) : undefined}
+      />
+      {user?.role !== 'ADMIN' && (
+        <MarketSimMailboxModal isOpen={mailboxOpen} onClose={() => setMailboxOpen(false)} />
+      )}
+
+      {/* Global Live Bidirectional Reclamation Notification Bubble (Admin & Trader) */}
+      {userPrefs.reclamationNotifications && <ReclamationNotificationBubble />}
+
+      {/* Global MarketSim Helper Assistant Chatbot (with Admin Reclamation Escalation) */}
+      <MarketSimChatbotWidget />
+
+      {/* Global Floating Internal Messaging & Reply Notification Bubble */}
+      {userPrefs.chatNotifications && <FloatingChatBubble />}
     </div>
   );
 };

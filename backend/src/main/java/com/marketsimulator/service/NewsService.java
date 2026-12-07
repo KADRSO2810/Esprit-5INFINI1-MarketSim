@@ -79,11 +79,13 @@ public class NewsService {
                         ? LocalDateTime.ofInstant(Instant.ofEpochSecond(item.getDatetime()), ZoneOffset.UTC)
                         : LocalDateTime.now(ZoneOffset.UTC);
 
+                String cleanHeadline = NewspaperTextSanitizer.sanitize(item.getHeadline());
+                String cleanSummary = NewspaperTextSanitizer.sanitize(item.getSummary());
                 article = NewsArticle.builder()
                         .provider("FINNHUB")
                         .providerId(item.getId() != null ? String.valueOf(item.getId()) : null)
-                        .headline(item.getHeadline().trim())
-                        .summary(item.getSummary() != null ? item.getSummary().trim() : "")
+                        .headline(cleanHeadline)
+                        .summary(cleanSummary)
                         .url(item.getUrl().trim())
                         .imageUrl(item.getImage() != null ? item.getImage().trim() : null)
                         .source(item.getSource() != null ? item.getSource().trim() : "Finnhub")
@@ -314,8 +316,8 @@ public class NewsService {
                 .id(a.getId())
                 .symbol(sym)
                 .symbols(symbols)
-                .headline(a.getHeadline())
-                .summary(a.getSummary())
+                .headline(NewspaperTextSanitizer.sanitize(a.getHeadline()))
+                .summary(NewspaperTextSanitizer.sanitize(a.getSummary()))
                 .url(a.getUrl())
                 .source(a.getSource())
                 .imageUrl(a.getImageUrl())

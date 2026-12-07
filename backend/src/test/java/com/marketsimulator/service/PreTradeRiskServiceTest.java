@@ -1,15 +1,18 @@
 package com.marketsimulator.service;
 
+import com.marketsimulator.domain.AssetClass;
 import com.marketsimulator.domain.Portfolio;
 import com.marketsimulator.domain.Position;
 import com.marketsimulator.domain.RiskLimit;
 import com.marketsimulator.domain.User;
+import com.marketsimulator.domain.WalletAssetCard;
 import com.marketsimulator.dto.*;
 import com.marketsimulator.exception.RiskLimitBreachedException;
 import com.marketsimulator.repository.PortfolioRepository;
 import com.marketsimulator.repository.PositionRepository;
 import com.marketsimulator.repository.RiskLimitRepository;
 import com.marketsimulator.repository.UserRepository;
+import com.marketsimulator.repository.WalletAssetCardRepository;
 import com.marketsimulator.service.market.MarketDataIngestionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -39,6 +42,7 @@ class PreTradeRiskServiceTest {
     @Mock private PortfolioRepository portfolioRepository;
     @Mock private PositionRepository positionRepository;
     @Mock private UserRepository userRepository;
+    @Mock private WalletAssetCardRepository walletAssetCardRepository;
     @Mock private MarketDataIngestionService ingestionService;
     @Mock private PortfolioService portfolioService;
 
@@ -48,6 +52,7 @@ class PreTradeRiskServiceTest {
     private User user;
     private Portfolio portfolio;
     private Position existingAaplPosition;
+    private WalletAssetCard equityCard;
 
     @BeforeEach
     void setUp() {
@@ -57,6 +62,17 @@ class PreTradeRiskServiceTest {
                 .user(user)
                 .sessionId(0L)
                 .cashBalance(new BigDecimal("100000.00"))
+                .build();
+
+        equityCard = WalletAssetCard.builder()
+                .id(1L)
+                .userId(1L)
+                .sessionId(0L)
+                .assetClass(AssetClass.EQUITY)
+                .cardLabel("Carte Actions & ETFs")
+                .cardTheme("sapphire")
+                .last4("4010")
+                .allocatedCash(new BigDecimal("50000.00"))
                 .build();
 
         existingAaplPosition = Position.builder()
@@ -83,6 +99,12 @@ class PreTradeRiskServiceTest {
                 .build());
 
         when(riskLimitRepository.findByUserId(1L)).thenReturn(Optional.empty()); // defaults
+        when(walletAssetCardRepository.findByUserIdAndSessionIdOrderByIdAsc(1L, 0L))
+                .thenAnswer(i -> List.of(equityCard));
+        when(walletAssetCardRepository.findByUserIdAndSessionIdAndAssetClass(1L, 0L, AssetClass.EQUITY))
+                .thenAnswer(i -> Optional.of(equityCard));
+        when(walletAssetCardRepository.findByUserIdAndSessionIdAndAssetClass(1L, 0L, AssetClass.CRYPTO))
+                .thenReturn(Optional.empty());
     }
 
     @Test
@@ -284,5 +306,104 @@ class PreTradeRiskServiceTest {
         assertThat(result.getMaxAssetExposurePct()).isEqualByComparingTo(new BigDecimal("25.00"));
         assertThat(result.getMaxSectorExposurePct()).isEqualByComparingTo(new BigDecimal("50.00"));
         assertThat(result.getMaxPortfolioExposurePct()).isEqualByComparingTo(new BigDecimal("120.00"));
+    }
+
+    @Test
+    @DisplayName("assessPreTradeRisk - carte Actions vide avec liquidités élevées renvoie REJECTED")
+    void assessPreTradeRisk_whenLiquidityHighButAssetCardEmpty_returnsRejected() {
+        equityCard.setAllocatedCash(BigDecimal.ZERO);
+
+        PreTradeRiskRequest req = PreTradeRiskRequest.builder()
+                .symbol("MSFT")
+                .side("BUY")
+                .quantity(new BigDecimal("5.00"))
+                .price(new BigDecimal("300.00"))
+                .sessionId(0L)
+                .build();
+
+        PreTradeRiskResponse res = preTradeRiskService.assessPreTradeRisk(1L, req);
+
+        assertThat(res.getDecision()).isEqualTo("REJECTED");
+        assertThat(res.getFreeLiquidityCash()).isEqualByComparingTo("100000.00");
+        assertThat(res.getAssetCardBalance()).isEqualByComparingTo("0.00");
+        assertThat(res.getRejections()).anyMatch(r -> r.contains("Solde insuffisant sur la carte"));
+    }
+
+    @Test
+    @DisplayName("calculatePositionSize - borne la quantité suggérée par le solde de la carte d'actif")
+    void calculatePositionSize_capsByAssetCardBalance() {
+        equityCard.setAllocatedCash(new BigDecimal("1500.00"));
+
+        PositionSizingRequest req = PositionSizingRequest.builder()
+                .symbol("MSFT")
+                .riskPercentage(new BigDecimal("2.00"))
+                .entryPrice(new BigDecimal("300.00"))
+                .stopLoss(new BigDecimal("285.00"))
+                .sessionId(0L)
+                .build();
+
+        PositionSizingResponse res = preTradeRiskService.calculatePositionSize(1L, req);
+
+        assertThat(res.getMaxQuantityByCash()).isEqualByComparingTo(new BigDecimal("5.0000"));
+        assertThat(res.getSuggestedQuantity()).isEqualByComparingTo(new BigDecimal("5.00"));
+    }
+
+    @Test
+    @DisplayName("assessPreTradeRisk - actif crypto BINANCE:AVAXUSDT utilise Carte Crypto 24/7 et jamais Carte Actions & ETFs")
+    void assessPreTradeRisk_whenCryptoSymbol_usesCryptoCardNotEquityCard() {
+        WalletAssetCard cryptoCard = WalletAssetCard.builder()
+                .id(2L)
+                .userId(1L)
+                .sessionId(0L)
+                .assetClass(AssetClass.CRYPTO)
+                .cardLabel("Carte Crypto 24/7")
+                .cardTheme("obsidian")
+                .last4("8802")
+                .allocatedCash(BigDecimal.ZERO)
+                .build();
+
+        when(ingestionService.getLatestQuote("BINANCE:AVAXUSDT")).thenReturn(MarketQuoteDto.builder()
+                .symbol("BINANCE:AVAXUSDT")
+                .price(new BigDecimal("6.65"))
+                .ts(Instant.now())
+                .build());
+
+        PreTradeRiskRequest req = PreTradeRiskRequest.builder()
+                .symbol("BINANCE:AVAXUSDT")
+                .side("BUY")
+                .quantity(BigDecimal.ONE)
+                .price(new BigDecimal("6.65"))
+                .stopLoss(new BigDecimal("6.00"))
+                .sessionId(0L)
+                .build();
+
+        // 1) Pas de carte Crypto -> demande la création d'une carte Crypto, pas Actions
+        PreTradeRiskResponse noCard = preTradeRiskService.assessPreTradeRisk(1L, req);
+        assertThat(noCard.getAssetClass()).isEqualTo("CRYPTO");
+        assertThat(noCard.getAssetCardLabel()).isEqualTo("Carte Cryptomonnaies Décentralisées");
+        assertThat(noCard.getDecision()).isEqualTo("REJECTED");
+        assertThat(noCard.getRejections()).anyMatch(r -> r.contains("Cryptomonnaies Décentralisées"));
+        assertThat(noCard.getRejections()).noneMatch(r -> r.contains("Carte Actions & ETFs"));
+
+        // 2) Carte Crypto à $0 même avec $50,000 sur Carte Actions -> rejeté sur Carte Crypto 24/7
+        when(walletAssetCardRepository.findByUserIdAndSessionIdOrderByIdAsc(1L, 0L))
+                .thenAnswer(i -> List.of(equityCard, cryptoCard));
+        when(walletAssetCardRepository.findByUserIdAndSessionIdAndAssetClass(1L, 0L, AssetClass.CRYPTO))
+                .thenReturn(Optional.of(cryptoCard));
+
+        PreTradeRiskResponse rejected = preTradeRiskService.assessPreTradeRisk(1L, req);
+        assertThat(rejected.getAssetClass()).isEqualTo("CRYPTO");
+        assertThat(rejected.getAssetCardLabel()).isEqualTo("Carte Crypto 24/7");
+        assertThat(rejected.getDecision()).isEqualTo("REJECTED");
+        assertThat(rejected.getRejections()).anyMatch(r -> r.contains("Carte Crypto 24/7"));
+        assertThat(rejected.getRejections()).noneMatch(r -> r.contains("Carte Actions & ETFs"));
+
+        // 3) Carte Crypto alimentée ($100) avec Carte Actions vide ($0) -> APPROVED
+        equityCard.setAllocatedCash(BigDecimal.ZERO);
+        cryptoCard.setAllocatedCash(new BigDecimal("100.00"));
+        PreTradeRiskResponse approved = preTradeRiskService.assessPreTradeRisk(1L, req);
+        assertThat(approved.getAssetClass()).isEqualTo("CRYPTO");
+        assertThat(approved.getAssetCardLabel()).isEqualTo("Carte Crypto 24/7");
+        assertThat(approved.getDecision()).isEqualTo("APPROVED");
     }
 }

@@ -1,15 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { placeMarketOrder, PositionItem, assessPreTradeRisk, PreTradeRiskResponse } from '../../api/trading';
 import { LiveQuote } from '../../hooks/useMarketWebSocket';
-import { OrbitalSpinner, useToast, AssetLogo } from '../ui';
+import { OrbitalSpinner, useToast, AssetLogo, StatusAlert } from '../ui';
 import { PreTradeRiskPanel } from '../risk/PreTradeRiskPanel';
 import {
   TrendingUp,
   TrendingDown,
   Wallet,
   Briefcase,
-  AlertCircle,
-  CheckCircle2,
   Activity,
   Shield,
   ChevronDown,
@@ -587,17 +585,24 @@ export const FullscreenOrderDock: React.FC<FullscreenOrderDockProps> = ({
         />
 
         {error && (
-          <div className="flex items-start gap-2 rounded-lg bg-rose-500/10 border border-rose-500/30 p-2.5 text-[11px] text-rose-300">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span>{error}</span>
-          </div>
+          <StatusAlert
+            variant="error"
+            compact
+            title="Ordre refusé"
+            message={error}
+            animKey={error}
+            onDismiss={() => setError(null)}
+          />
         )}
 
         {lastFillText && (
-          <div className="flex items-start gap-2 rounded-lg bg-emerald-500/10 border border-emerald-500/30 p-2.5 text-[11px] text-emerald-300">
-            <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-            <span className="font-mono">{lastFillText}</span>
-          </div>
+          <StatusAlert
+            variant="success"
+            compact
+            title="Ordre exécuté"
+            message={<span className="font-mono">{lastFillText}</span>}
+            animKey={lastFillText}
+          />
         )}
 
         <button

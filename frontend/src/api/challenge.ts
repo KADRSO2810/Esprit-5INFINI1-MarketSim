@@ -66,43 +66,52 @@ export const FALLBACK_CUSTOM_CHALLENGE: CustomChallenge = {
       breakingNewsSeverity: 'EUPHORIA',
     },
   ],
-  trajectory: Array.from({ length: 120 }, (_, i) => {
+  trajectory: (() => {
     const base = 100;
-    const progress = i / 120;
-    let factor = 1.0;
-    if (progress < 0.25) {
-      factor = 1.0 + progress * 0.32;
-    } else if (progress < 0.5) {
-      factor = 1.08 - (progress - 0.25) * 1.12;
-    } else if (progress < 0.75) {
-      factor = 0.8 + Math.sin(i * 0.8) * 0.05;
-    } else {
-      factor = 0.82 + (progress - 0.75) * 1.8;
-    }
-    const noise = Math.sin(i * 1.1) * 0.015;
-    const p = Math.round(base * (factor + noise) * 100) / 100;
-    return {
-      step: i + 1,
-      open: Math.round(p * 0.995 * 100) / 100,
-      high: Math.round(p * 1.012 * 100) / 100,
-      low: Math.round(p * 0.988 * 100) / 100,
-      close: p,
-      volume: Math.floor(20000 + Math.random() * 50000),
-      hint: i === 30 ? "🔴 NEWS OFFICIELLE : Vente massive d'un institutionnel (-28%)" : (i === 90 ? "🚀 BREAKING NEWS : Rachat massif et Short Squeeze (+45%)" : undefined),
-    };
-  }),
+    let prevClose = base;
+    return Array.from({ length: 120 }, (_, i) => {
+      const progress = i / 120;
+      let factor = 1.0;
+      if (progress < 0.25) {
+        factor = 1.0 + progress * 0.32;
+      } else if (progress < 0.5) {
+        factor = 1.08 - (progress - 0.25) * 1.12;
+      } else if (progress < 0.75) {
+        factor = 0.8 + Math.sin(i * 0.8) * 0.05;
+      } else {
+        factor = 0.82 + (progress - 0.75) * 1.8;
+      }
+      const noise = Math.sin(i * 1.1) * 0.015;
+      const close = Math.max(0.5, Math.round(base * (factor + noise) * 100) / 100);
+      const open = prevClose;
+      const high = Math.round(Math.max(open, close) * 1.012 * 100) / 100;
+      const low = Math.max(0.2, Math.round(Math.min(open, close) * 0.988 * 100) / 100);
+      prevClose = close;
+      return {
+        step: i + 1,
+        open,
+        high,
+        low,
+        close,
+        volume: Math.floor(20000 + ((i * 7919) % 50000)),
+        hint:
+          i === 30
+            ? "🔴 NEWS OFFICIELLE : Vente massive d'un institutionnel (-28%)"
+            : i === 90
+            ? '🚀 BREAKING NEWS : Rachat massif et Short Squeeze (+45%)'
+            : undefined,
+      };
+    });
+  })(),
 };
 
 export const getActiveCustomChallenges = async (): Promise<CustomChallenge[]> => {
   try {
     const response = await axios.get<CustomChallenge[]>('/api/challenges/active');
-    if (response.data && response.data.length > 0) {
-      return response.data;
-    }
-    return [FALLBACK_CUSTOM_CHALLENGE];
+    return Array.isArray(response.data) ? response.data : [];
   } catch (err) {
-    console.warn('[CHALLENGES] Repli sur le dataset offline:', err);
-    return [FALLBACK_CUSTOM_CHALLENGE];
+    console.warn('[CHALLENGES] Impossible de charger les défis actifs:', err);
+    return [];
   }
 };
 

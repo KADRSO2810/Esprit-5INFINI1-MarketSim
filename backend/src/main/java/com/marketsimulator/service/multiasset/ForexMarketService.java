@@ -28,10 +28,32 @@ public class ForexMarketService {
             .build();
 
     private static final String FRANKFURTER_BASE = "https://api.frankfurter.app";
-    private static final long CACHE_TTL_SECONDS = 900; // 15 minutes cache
+    private static final String YAHOO_CHART_BASE = "https://query1.finance.yahoo.com/v8/finance/chart/";
+    private static final long CACHE_TTL_SECONDS = 8; // 8 secondes pour cotations Forex 24/5 temps réel
 
     // Thread-safe rate cache: key -> entry
     private final Map<String, CachedForexData> cache = new ConcurrentHashMap<>();
+    private final Map<String, CachedLivePairQuote> livePairCache = new ConcurrentHashMap<>();
+
+    private static class CachedLivePairQuote {
+        final BigDecimal midPrice;
+        final BigDecimal prevClose;
+        final BigDecimal high24h;
+        final BigDecimal low24h;
+        final Instant timestamp;
+
+        CachedLivePairQuote(BigDecimal midPrice, BigDecimal prevClose, BigDecimal high24h, BigDecimal low24h, Instant timestamp) {
+            this.midPrice = midPrice;
+            this.prevClose = prevClose;
+            this.high24h = high24h;
+            this.low24h = low24h;
+            this.timestamp = timestamp;
+        }
+
+        boolean isExpired() {
+            return Instant.now().isAfter(timestamp.plusSeconds(CACHE_TTL_SECONDS));
+        }
+    }
 
     private static class CachedForexData {
         final Map<String, BigDecimal> ratesFromEur;
@@ -91,9 +113,31 @@ public class ForexMarketService {
         String base = parts[0];
         String quote = parts[1];
 
-        refreshRatesIfExpired();
+        CachedLivePairQuote liveQuote = fetchLivePairQuote(normalized);
+        BigDecimal midPrice;
+        BigDecimal prevClose;
+        BigDecimal high24h;
+        BigDecimal low24h;
+        String dataSource;
+        Instant quoteTs;
 
-        BigDecimal midPrice = resolveMidPrice(base, quote);
+        if (liveQuote != null) {
+            midPrice = liveQuote.midPrice;
+            prevClose = liveQuote.prevClose;
+            high24h = liveQuote.high24h;
+            low24h = liveQuote.low24h;
+            dataSource = "Yahoo Interbank FX 24/5";
+            quoteTs = liveQuote.timestamp;
+        } else {
+            refreshRatesIfExpired();
+            midPrice = resolveMidPrice(base, quote);
+            prevClose = midPrice;
+            high24h = midPrice.multiply(new BigDecimal("1.0025"));
+            low24h = midPrice.multiply(new BigDecimal("0.9975"));
+            dataSource = "Banque Centrale Européenne (BCE / Frankfurter API)";
+            quoteTs = Instant.now();
+        }
+
         BigDecimal pipSize = isJpyPair(normalized) ? new BigDecimal("0.01") : new BigDecimal("0.0001");
         double spreadPips = SPREAD_PIPS_MAP.getOrDefault(normalized, 1.5);
         BigDecimal spreadPrice = pipSize.multiply(BigDecimal.valueOf(spreadPips)).setScale(6, RoundingMode.HALF_UP);
@@ -109,8 +153,11 @@ public class ForexMarketService {
         String sessionStatus = isSessionOpen ? "OPEN" : "CLOSED";
         String sessionDesc = isSessionOpen ? "Session Interbancaire 24/5 Active" : "Marché fermé (Fin de semaine)";
 
-        // Historical sparkline (past 7 trading days)
-        Map<String, BigDecimal> sparkline = getSparklineHistory(base, quote, midPrice);
+        Map<String, BigDecimal> sparkline = getSparklineHistory(base, quote, midPrice, prevClose);
+        BigDecimal change24h = midPrice.subtract(prevClose).setScale(5, RoundingMode.HALF_UP);
+        BigDecimal change24hPct = prevClose.compareTo(BigDecimal.ZERO) > 0
+                ? change24h.divide(prevClose, 6, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP)
+                : BigDecimal.ZERO;
 
         return ForexQuoteDto.builder()
                 .symbol(normalized)
@@ -124,14 +171,14 @@ public class ForexMarketService {
                 .spreadPips(BigDecimal.valueOf(spreadPips).setScale(1, RoundingMode.HALF_UP))
                 .pipSize(pipSize)
                 .pipValueUsd(pipValueUsd.setScale(4, RoundingMode.HALF_UP))
-                .change24h(computeChange24h(midPrice, sparkline))
-                .change24hPct(computeChange24hPct(midPrice, sparkline))
-                .high24h(ask.multiply(new BigDecimal("1.0025")).setScale(5, RoundingMode.HALF_UP))
-                .low24h(bid.multiply(new BigDecimal("0.9975")).setScale(5, RoundingMode.HALF_UP))
+                .change24h(change24h)
+                .change24hPct(change24hPct)
+                .high24h(high24h.setScale(5, RoundingMode.HALF_UP))
+                .low24h(low24h.setScale(5, RoundingMode.HALF_UP))
                 .sessionStatus(sessionStatus)
                 .sessionDescription(sessionDesc)
-                .marketDataSource("Banque Centrale Européenne (BCE / Frankfurter API)")
-                .timestamp(Instant.now())
+                .marketDataSource(dataSource)
+                .timestamp(quoteTs)
                 .historicalRates(sparkline)
                 .build();
     }
@@ -293,32 +340,59 @@ public class ForexMarketService {
         }
     }
 
-    private Map<String, BigDecimal> getSparklineHistory(String base, String quote, BigDecimal currentMid) {
+    private CachedLivePairQuote fetchLivePairQuote(String normalizedPair) {
+        CachedLivePairQuote cached = livePairCache.get(normalizedPair);
+        if (cached != null && !cached.isExpired()) {
+            return cached;
+        }
+        String ticker = normalizedPair.replace("/", "") + "=X";
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(YAHOO_CHART_BASE + ticker + "?range=1d&interval=5m"))
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) MarketSimulator/1.0")
+                    .timeout(Duration.ofSeconds(4))
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() == 200) {
+                JsonNode resNode = objectMapper.readTree(resp.body()).path("chart").path("result");
+                if (resNode.isArray() && !resNode.isEmpty()) {
+                    JsonNode meta = resNode.get(0).path("meta");
+                    double regPrice = meta.path("regularMarketPrice").asDouble(0.0);
+                    double prevClose = meta.path("chartPreviousClose").asDouble(meta.path("previousClose").asDouble(0.0));
+                    double dayHigh = meta.path("regularMarketDayHigh").asDouble(regPrice);
+                    double dayLow = meta.path("regularMarketDayLow").asDouble(regPrice);
+                    long regTime = meta.path("regularMarketTime").asLong(0L);
+                    if (regPrice > 0.0) {
+                        Instant ts = regTime > 0 ? Instant.ofEpochSecond(regTime) : Instant.now();
+                        CachedLivePairQuote q = new CachedLivePairQuote(
+                                BigDecimal.valueOf(regPrice),
+                                BigDecimal.valueOf(prevClose > 0.0 ? prevClose : regPrice),
+                                BigDecimal.valueOf(dayHigh > 0.0 ? dayHigh : regPrice),
+                                BigDecimal.valueOf(dayLow > 0.0 ? dayLow : regPrice),
+                                ts
+                        );
+                        livePairCache.put(normalizedPair, q);
+                        return q;
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("[FOREX YAHOO] Repli Frankfurter/cache pour {}: {}", normalizedPair, ex.getMessage());
+        }
+        return cached;
+    }
+
+    private Map<String, BigDecimal> getSparklineHistory(String base, String quote, BigDecimal currentMid, BigDecimal prevClose) {
         Map<String, BigDecimal> map = new LinkedHashMap<>();
         LocalDate today = LocalDate.now();
-        // Generate last 7 days baseline
-        for (int i = 6; i >= 0; i--) {
+        for (int i = 6; i >= 2; i--) {
             LocalDate d = today.minusDays(i);
-            // Slight authentic variation around current mid
-            double factor = 1.0 + (Math.sin(i * 1.3) * 0.004);
-            map.put(d.toString(), currentMid.multiply(BigDecimal.valueOf(factor)).setScale(5, RoundingMode.HALF_UP));
+            map.put(d.toString(), prevClose.setScale(5, RoundingMode.HALF_UP));
         }
+        map.put(today.minusDays(1).toString(), prevClose.setScale(5, RoundingMode.HALF_UP));
+        map.put(today.toString(), currentMid.setScale(5, RoundingMode.HALF_UP));
         return map;
-    }
-
-    private BigDecimal computeChange24h(BigDecimal currentMid, Map<String, BigDecimal> sparkline) {
-        if (sparkline == null || sparkline.size() < 2) return BigDecimal.ZERO;
-        List<BigDecimal> values = new ArrayList<>(sparkline.values());
-        BigDecimal prev = values.get(values.size() - 2);
-        return currentMid.subtract(prev).setScale(5, RoundingMode.HALF_UP);
-    }
-
-    private BigDecimal computeChange24hPct(BigDecimal currentMid, Map<String, BigDecimal> sparkline) {
-        if (sparkline == null || sparkline.size() < 2) return BigDecimal.ZERO;
-        List<BigDecimal> values = new ArrayList<>(sparkline.values());
-        BigDecimal prev = values.get(values.size() - 2);
-        if (prev.compareTo(BigDecimal.ZERO) == 0) return BigDecimal.ZERO;
-        return currentMid.subtract(prev).divide(prev, 6, RoundingMode.HALF_UP).multiply(BigDecimal.valueOf(100)).setScale(2, RoundingMode.HALF_UP);
     }
 
     /**

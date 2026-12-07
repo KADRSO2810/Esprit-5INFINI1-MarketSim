@@ -1,8 +1,9 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { NewsTimelinePanel } from '../components/NewsTimelinePanel';
 import { PageTransition } from '../components/ui';
-import { Sparkles } from 'lucide-react';
+import { Sparkles, BookOpen } from 'lucide-react';
 
 export const NewsSentimentPage: React.FC = () => {
   return (
@@ -29,9 +30,18 @@ export const NewsSentimentPage: React.FC = () => {
               </p>
             </div>
           </div>
-          <div className="shrink-0 flex items-center gap-2 text-[11px] font-mono text-slate-400 bg-[#070B14] border border-subtle px-3 py-1.5 rounded-lg">
-            <span className="w-2 h-2 rounded-full bg-violet-400" />
-            Transformer FinBERT :8090
+          <div className="shrink-0 flex flex-wrap items-center gap-2">
+            <Link
+              to="/app/journal"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-300" />
+              Ouvrir La Gazette (Journal)
+            </Link>
+            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 bg-[#070B14] border border-subtle px-3 py-1.5 rounded-lg">
+              <span className="w-2 h-2 rounded-full bg-violet-400" />
+              Moteur FinBERT Actif
+            </div>
           </div>
         </div>
 

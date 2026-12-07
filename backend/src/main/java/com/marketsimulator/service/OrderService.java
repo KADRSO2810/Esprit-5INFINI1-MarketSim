@@ -10,6 +10,7 @@ import com.marketsimulator.exception.NoRecentPriceException;
 import com.marketsimulator.repository.PortfolioRepository;
 import com.marketsimulator.repository.PositionRepository;
 import com.marketsimulator.repository.TradeRepository;
+import com.marketsimulator.repository.WalletAssetCardRepository;
 import com.marketsimulator.service.market.MarketDataIngestionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -31,11 +32,16 @@ public class OrderService {
     private final PortfolioRepository portfolioRepository;
     private final PositionRepository positionRepository;
     private final TradeRepository tradeRepository;
+    private final WalletAssetCardRepository walletAssetCardRepository;
     private final MarketDataIngestionService ingestionService;
     private final PortfolioService portfolioService;
     @Lazy private final PreTradeRiskService preTradeRiskService;
     @Lazy private final PortfolioRiskAnalyticsService riskAnalyticsService;
     @Lazy private final com.marketsimulator.service.multiasset.MultiAssetMarketService multiAssetMarketService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Lazy
+    private FinnhubCandleService finnhubCandleService;
 
     @Value("${app.trading.max-quote-age-sec:30}")
     private long maxQuoteAgeSec;
@@ -97,12 +103,41 @@ public class OrderService {
                 throw new IllegalArgumentException("Le Stop-Loss doit être strictement inférieur au Take-Profit");
             }
 
-            BigDecimal cost = price.multiply(quantity);
+            BigDecimal rawCost = price.multiply(quantity);
+            BigDecimal scaledCost = rawCost.setScale(2, RoundingMode.HALF_UP);
+            final BigDecimal cost = (rawCost.compareTo(BigDecimal.ZERO) > 0 && scaledCost.compareTo(BigDecimal.ZERO) == 0)
+                    ? new BigDecimal("0.01")
+                    : scaledCost;
+
+            AssetClass assetClass = resolveAssetClass(symbol);
+            WalletAssetCard assetCard = walletAssetCardRepository
+                    .findByUserIdAndSessionIdAndAssetClassWithLock(userId, sId, assetClass)
+                    .orElseThrow(() -> new InsufficientFundsException(
+                            String.format("Aucune carte « %s » active pour acheter %s. Créez cette carte dans Portefeuille → Mes Cartes et transférez-y au moins $%.2f depuis la Carte Liquidité.",
+                                    assetClass.getFrenchLabel(), symbol, cost)));
+
+            BigDecimal cardAvailable = assetCard.getAllocatedCash() != null
+                    ? assetCard.getAllocatedCash().setScale(2, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+            if (cardAvailable.compareTo(cost) < 0) {
+                BigDecimal totalAllocated = walletAssetCardRepository.findByUserIdAndSessionIdOrderByIdAsc(userId, sId)
+                        .stream()
+                        .map(c -> c.getAllocatedCash() != null ? c.getAllocatedCash() : BigDecimal.ZERO)
+                        .reduce(BigDecimal.ZERO, BigDecimal::add);
+                BigDecimal freeLiquidity = portfolio.getCashBalance().subtract(totalAllocated).max(BigDecimal.ZERO);
+                throw new InsufficientFundsException(
+                        String.format("Solde insuffisant sur la carte « %s » (%s) : disponible $%.2f, requis $%.2f pour %.4f %s. Liquidités libres ($%.2f) non utilisables directement à l'achat — transférez d'abord vers cette carte.",
+                                assetCard.getCardLabel(), assetClass.getFrenchLabel(), cardAvailable, cost, quantity, symbol, freeLiquidity));
+            }
+
             if (portfolio.getCashBalance().compareTo(cost) < 0) {
                 throw new InsufficientFundsException(
                         String.format("Insufficient cash: need %.2f, have %.2f", cost, portfolio.getCashBalance()));
             }
-            portfolio.setCashBalance(portfolio.getCashBalance().subtract(cost));
+
+            assetCard.setAllocatedCash(cardAvailable.subtract(cost).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP));
+            walletAssetCardRepository.save(assetCard);
+            portfolio.setCashBalance(portfolio.getCashBalance().subtract(cost).setScale(2, RoundingMode.HALF_UP));
             upsertPosition(portfolio, symbol, quantity, price, true, sl, tp);
 
         } else { // SELL
@@ -123,8 +158,9 @@ public class OrderService {
                     .subtract(fee)
                     .setScale(6, RoundingMode.HALF_UP);
 
-            BigDecimal proceeds = price.multiply(quantity).subtract(fee);
-            portfolio.setCashBalance(portfolio.getCashBalance().add(proceeds));
+            // La vente crédite directement la Carte Liquidité (jamais la carte d'actif)
+            BigDecimal proceeds = price.multiply(quantity).subtract(fee).setScale(2, RoundingMode.HALF_UP);
+            portfolio.setCashBalance(portfolio.getCashBalance().add(proceeds).setScale(2, RoundingMode.HALF_UP));
             upsertPosition(portfolio, symbol, quantity, price, false, null, null);
         }
 
@@ -165,14 +201,18 @@ public class OrderService {
                 .build();
     }
 
-    private BigDecimal resolvePrice(String symbol, String side) {
-        // 0. Pour les classes d'actifs alternatives (Matières Premières comme GLD, Forex, Obligations), résolution dédiée
-        AssetClass assetClass = AssetClass.EQUITY;
+    private AssetClass resolveAssetClass(String symbol) {
         if (multiAssetMarketService != null) {
             try {
-                assetClass = multiAssetMarketService.resolveAssetClass(symbol);
+                return multiAssetMarketService.resolveAssetClass(symbol);
             } catch (Throwable ignored) {}
         }
+        return AssetClass.fromSymbol(symbol);
+    }
+
+    private BigDecimal resolvePrice(String symbol, String side) {
+        // 0. Pour les classes d'actifs alternatives (Matières Premières comme GLD, Forex, Obligations), résolution dédiée
+        AssetClass assetClass = resolveAssetClass(symbol);
 
         if (assetClass == AssetClass.COMMODITY || assetClass == AssetClass.FOREX || assetClass == AssetClass.BOND) {
             if (multiAssetMarketService != null) {
@@ -196,19 +236,39 @@ public class OrderService {
             }
 
             if (quote != null) {
-                // Pour les cotations temps réel actives (WebSocket), vérifier la fraîcheur.
-                // Les cours officiels de clôture pré-chargés depuis MariaDB (source DB_CLOSE) sont valides hors séance.
-                if (quote.getTs() != null && !"DB_CLOSE".equalsIgnoreCase(quote.getSource())) {
+                String src = quote.getSource() != null ? quote.getSource() : "";
+                boolean isSessionCloseOrSnapshot = "DB_CLOSE".equalsIgnoreCase(src)
+                        || "MARKET_CLOSE".equalsIgnoreCase(src)
+                        || "FX_LIVE".equalsIgnoreCase(src)
+                        || "COMMODITY_LIVE".equalsIgnoreCase(src)
+                        || "BOND_LIVE".equalsIgnoreCase(src);
+
+                if (quote.getTs() != null && !"DB_CLOSE".equalsIgnoreCase(src)) {
                     long ageSeconds = Duration.between(quote.getTs(), Instant.now()).getSeconds();
                     if (ageSeconds > maxQuoteAgeSec) {
-                        throw new NoRecentPriceException(
-                                String.format("Price for %s is stale (%d s old, max %d s)", symbol, ageSeconds, maxQuoteAgeSec));
+                        BigDecimal refreshed = tryLiveRefreshQuote(symbol, assetClass);
+                        if (refreshed != null) {
+                            return refreshed;
+                        }
+                        boolean allowClosedSessionFallback = isSessionCloseOrSnapshot
+                                || ("YAHOO_LIVE".equalsIgnoreCase(src)
+                                && !com.marketsimulator.util.UsMarketCalendar.isRegularSessionOpen(Instant.now()));
+                        if (!allowClosedSessionFallback) {
+                            throw new NoRecentPriceException(
+                                    String.format("Price for %s is stale (%d s old, max %d s)", symbol, ageSeconds, maxQuoteAgeSec));
+                        }
                     }
                 }
                 if (quote.getPrice() != null && quote.getPrice().compareTo(BigDecimal.ZERO) > 0) {
                     return quote.getPrice();
                 }
             }
+        }
+
+        // 1b. Rafraîchissement direct temps réel / clôture officielle si symbole absent du cache
+        BigDecimal liveFetched = tryLiveRefreshQuote(symbol, assetClass);
+        if (liveFetched != null) {
+            return liveFetched;
         }
 
         // 2. Résolution Multi-Actifs (Forex, Obligations, Matières Premières)
@@ -223,6 +283,34 @@ public class OrderService {
         }
 
         throw new NoRecentPriceException("No price available for symbol: " + symbol);
+    }
+
+    private BigDecimal tryLiveRefreshQuote(String symbol, AssetClass assetClass) {
+        if (finnhubCandleService == null || assetClass == AssetClass.CRYPTO) {
+            return null;
+        }
+        try {
+            FinnhubCandleService.YahooQuoteSnapshot snap = finnhubCandleService.fetchRealtimeYahooQuote(symbol);
+            if (snap != null && snap.price() != null && snap.price().compareTo(BigDecimal.ZERO) > 0) {
+                if (ingestionService != null) {
+                    String freshSource = com.marketsimulator.util.UsMarketCalendar.isAnyEquitySessionOpen(Instant.now())
+                            ? "YAHOO_LIVE"
+                            : "MARKET_CLOSE";
+                    ingestionService.broadcastQuoteOnly(MarketQuoteDto.builder()
+                            .symbol(symbol)
+                            .price(snap.price())
+                            .previousClose(snap.previousClose())
+                            .change24hPct(snap.changePct())
+                            .ts(snap.timestamp() != null ? snap.timestamp() : Instant.now())
+                            .source(freshSource)
+                            .build());
+                }
+                return snap.price();
+            }
+        } catch (Throwable ex) {
+            log.debug("[ORDER] Échec rafraîchissement direct Yahoo pour {}: {}", symbol, ex.getMessage());
+        }
+        return null;
     }
 
     private void upsertPosition(Portfolio portfolio, String symbol, BigDecimal qty, BigDecimal price, boolean isBuy, BigDecimal sl, BigDecimal tp) {
@@ -295,8 +383,9 @@ public class OrderService {
                 .subtract(fee)
                 .setScale(6, RoundingMode.HALF_UP);
 
-        BigDecimal proceeds = executionPrice.multiply(executionQty).subtract(fee);
-        portfolio.setCashBalance(portfolio.getCashBalance().add(proceeds));
+        // La clôture SL/TP crédite directement la Carte Liquidité (jamais la carte d'actif)
+        BigDecimal proceeds = executionPrice.multiply(executionQty).subtract(fee).setScale(2, RoundingMode.HALF_UP);
+        portfolio.setCashBalance(portfolio.getCashBalance().add(proceeds).setScale(2, RoundingMode.HALF_UP));
 
         // Update / close position
         BigDecimal remainingQty = position.getQuantity().subtract(executionQty);

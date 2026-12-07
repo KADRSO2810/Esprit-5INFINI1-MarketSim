@@ -1,12 +1,20 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import { useAuth } from '../context/AuthContext';
 import { useToast, PageTransition, QuantOrbitalLoader } from '../components/ui';
-import { adminApi, PlatformOverview, UserSummary } from '../api/admin';
+import {
+  adminApi,
+  AdminCertificationsDashboard,
+  PlatformOverview,
+  UserSummary,
+} from '../api/admin';
 import { CustomChallenge } from '../types/challenge';
 import { getActiveCustomChallenges } from '../api/challenge';
 import { CustomScenarioStudio } from '../components/admin/CustomScenarioStudio';
+import { AdminCertificationRewardsPanel } from '../components/admin/AdminCertificationRewardsPanel';
+import { AdminReclamationsPanel } from '../components/admin/AdminReclamationsPanel';
+import { AdminReclamationsDashboard, reclamationApi } from '../api/reclamation';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -20,30 +28,44 @@ import {
   CheckCircle2,
   ArrowLeft,
   Sparkles,
+  GraduationCap,
+  MessageSquareWarning,
 } from 'lucide-react';
 
 export const AdminPage: React.FC = () => {
   const toast = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { user } = useAuth();
-  const [activeAdminTab, setActiveAdminTab] = useState<'supervision' | 'studio'>('supervision');
+  const initialTab = searchParams.get('tab');
+  const [activeAdminTab, setActiveAdminTab] = useState<'supervision' | 'certifications' | 'reclamations' | 'studio'>(
+    initialTab === 'reclamations' || initialTab === 'certifications' || initialTab === 'studio'
+      ? initialTab
+      : 'supervision'
+  );
   const [overview, setOverview] = useState<PlatformOverview | null>(null);
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [challenges, setChallenges] = useState<CustomChallenge[]>([]);
+  const [certDashboard, setCertDashboard] = useState<AdminCertificationsDashboard | null>(null);
+  const [reclamationsDashboard, setReclamationsDashboard] = useState<AdminReclamationsDashboard | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
 
   const fetchAdminData = async () => {
     try {
-      const [ov, usrs, chs] = await Promise.all([
+      const [ov, usrs, chs, certs, recs] = await Promise.all([
         adminApi.getOverview(),
         adminApi.getUsers(),
         getActiveCustomChallenges(),
+        adminApi.getCertificationsDashboard().catch(() => null),
+        reclamationApi.getAdminDashboard().catch(() => null),
       ]);
       setOverview(ov);
       setUsers(usrs);
       setChallenges(chs);
+      setCertDashboard(certs);
+      setReclamationsDashboard(recs);
     } catch (err: any) {
       toast.error('Erreur Administration', err?.message || 'Accès réservé aux administrateurs ou serveur indisponible');
     } finally {
@@ -154,8 +176,8 @@ export const AdminPage: React.FC = () => {
               </div>
             </div>
 
-            {/* TAB SELECTOR: SUPERVISION vs STUDIO DE SCÉNARIOS */}
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+            {/* TAB SELECTOR: SUPERVISION vs CERTIFICATIONS & REWARDS vs STUDIO DE SCÉNARIOS */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-800 pb-3">
               <button
                 onClick={() => setActiveAdminTab('supervision')}
                 className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
@@ -166,6 +188,66 @@ export const AdminPage: React.FC = () => {
               >
                 <Activity className="w-4 h-4" />
                 Supervision Plateforme & Utilisateurs
+              </button>
+
+              <button
+                onClick={() => setActiveAdminTab('certifications')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                  activeAdminTab === 'certifications'
+                    ? 'bg-amber-500 text-black shadow-lg shadow-amber-500/25'
+                    : 'bg-slate-900/60 text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <GraduationCap className={`w-4 h-4 ${activeAdminTab === 'certifications' ? 'text-black' : 'text-amber-400'}`} />
+                Certifications & Rewards
+                {(certDashboard?.pendingRewardsCount ?? 0) > 0 ? (
+                  <span
+                    className={`ml-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-black ${
+                      activeAdminTab === 'certifications'
+                        ? 'bg-black/20 text-black'
+                        : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    }`}
+                  >
+                    {certDashboard?.pendingRewardsCount} en attente
+                  </span>
+                ) : (
+                  <span
+                    className={`ml-1 px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                      activeAdminTab === 'certifications'
+                        ? 'bg-black/15 text-black'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {certDashboard?.totalCertifications ?? 0}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => setActiveAdminTab('reclamations')}
+                className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
+                  activeAdminTab === 'reclamations'
+                    ? 'bg-rose-600 text-white shadow-lg shadow-rose-500/25'
+                    : 'bg-slate-900/60 text-slate-300 hover:text-white hover:bg-slate-800'
+                }`}
+              >
+                <MessageSquareWarning className={`w-4 h-4 ${activeAdminTab === 'reclamations' ? 'text-white' : 'text-rose-400'}`} />
+                Réclamations
+                {(reclamationsDashboard?.openCount ?? 0) > 0 ? (
+                  <span
+                    className={`ml-1 px-2 py-0.5 rounded-full text-[10px] font-mono font-black ${
+                      activeAdminTab === 'reclamations'
+                        ? 'bg-black/25 text-white'
+                        : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                    }`}
+                  >
+                    {reclamationsDashboard?.openCount} ouvertes
+                  </span>
+                ) : (
+                  <span className="ml-1 px-2 py-0.5 rounded-full bg-slate-800 text-[10px] text-slate-400 font-mono">
+                    {reclamationsDashboard?.totalCount ?? 0}
+                  </span>
+                )}
               </button>
 
               <button
@@ -282,6 +364,7 @@ export const AdminPage: React.FC = () => {
                   <thead className="bg-[#070B14] text-[11px] font-semibold text-slate-400 uppercase tracking-wider border-b border-slate-800">
                     <tr>
                       <th className="py-3 px-4">ID</th>
+                      <th className="py-3 px-4">Pseudo</th>
                       <th className="py-3 px-4">Identifiant / Email</th>
                       <th className="py-3 px-4">Rôle Actuel</th>
                       <th className="py-3 px-4">Date de Création</th>
@@ -296,6 +379,9 @@ export const AdminPage: React.FC = () => {
                       return (
                         <tr key={u.id} className="hover:bg-slate-800/30 transition">
                           <td className="py-3 px-4 text-slate-400">#{u.id}</td>
+                          <td className="py-3 px-4 text-sky-300 font-bold">
+                            @{u.pseudo || (isAdmin ? 'admin' : u.email.split('@')[0])}
+                          </td>
                           <td className="py-3 px-4 text-white font-medium">{u.email}</td>
                           <td className="py-3 px-4">
                             <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
@@ -334,6 +420,16 @@ export const AdminPage: React.FC = () => {
               </div>
             </div>
             </>
+            ) : activeAdminTab === 'certifications' ? (
+              <AdminCertificationRewardsPanel
+                dashboard={certDashboard}
+                onRefresh={fetchAdminData}
+              />
+            ) : activeAdminTab === 'reclamations' ? (
+              <AdminReclamationsPanel
+                dashboard={reclamationsDashboard}
+                onRefresh={fetchAdminData}
+              />
             ) : (
               <CustomScenarioStudio
                 existingChallenges={challenges}

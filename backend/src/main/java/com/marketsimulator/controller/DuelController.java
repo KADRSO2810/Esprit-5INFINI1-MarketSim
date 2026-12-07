@@ -85,6 +85,16 @@ public class DuelController {
         return ResponseEntity.ok(duelService.getUserDuels(user));
     }
 
+    @Operation(summary = "Supprimer définitivement un duel appartenant au joueur (ou Admin)")
+    @DeleteMapping("/{matchId}")
+    public ResponseEntity<Void> deleteDuel(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long matchId) {
+        User user = resolveUser(userDetails);
+        duelService.deleteDuel(user, matchId);
+        return ResponseEntity.noContent().build();
+    }
+
     @Operation(summary = "Consulter le Panthéon & Classement mondial des Duels 1v1")
     @GetMapping("/leaderboard")
     public ResponseEntity<List<DuelLeaderboardDto>> getLeaderboard() {

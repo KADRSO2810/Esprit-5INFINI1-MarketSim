@@ -69,6 +69,24 @@ public class StressController {
         return ResponseEntity.status(HttpStatus.CREATED).body(scenario);
     }
 
+    @Operation(summary = "Supprimer un scénario macro-économique et ses simulations associées")
+    @DeleteMapping("/scenarios/{id}")
+    public ResponseEntity<java.util.Map<String, Object>> deleteScenario(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(stressTestingService.deleteScenario(id, user));
+    }
+
+    @Operation(summary = "Supprimer un modèle ML (Admin ou propriétaire)")
+    @DeleteMapping("/models/{id}")
+    public ResponseEntity<java.util.Map<String, Object>> deleteModel(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(stressTestingService.deleteModel(id, user));
+    }
+
     @Operation(summary = "Lancer un nouveau stress test par IA")
     @PostMapping("/runs")
     public ResponseEntity<StressRunDto> launchRun(
@@ -114,6 +132,15 @@ public class StressController {
             @RequestParam(value = "bankId", required = false) Long bankId) {
         User user = resolveUser(userDetails);
         return ResponseEntity.ok(stressTestingService.getXaiExplanation(id, type, bankId, user));
+    }
+
+    @Operation(summary = "Supprimer une exécution (run) de stress test")
+    @DeleteMapping("/runs/{id}")
+    public ResponseEntity<java.util.Map<String, Object>> deleteRun(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(stressTestingService.deleteRun(id, user));
     }
 
     private User resolveUser(UserDetails userDetails) {

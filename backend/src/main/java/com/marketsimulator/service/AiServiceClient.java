@@ -68,7 +68,7 @@ public class AiServiceClient {
             return objectMapper.readValue(response.getBody(), new TypeReference<>() {});
         } catch (ResourceAccessException e) {
             log.error("Impossible de contacter le service AI sur {} : {}", url, e.getMessage());
-            throw new IllegalStateException("Le service AI (FastAPI sur " + aiServiceUrl + ") n'est pas joignable. Veuillez démarrer le service AI.", e);
+            throw new IllegalStateException("Le moteur d'analyse IA est momentanément indisponible. Veuillez réessayer dans un instant.", e);
         } catch (Exception e) {
             log.error("Erreur lors de l'entraînement du modèle via AI service : {}", e.getMessage());
             throw new RuntimeException("Erreur service AI : " + e.getMessage(), e);
@@ -183,7 +183,7 @@ public class AiServiceClient {
             throw new IllegalStateException("Le service IA sentiment a retourné HTTP " + response.getStatusCode());
         } catch (ResourceAccessException e) {
             log.error("Service IA indisponible pour l'analyse de sentiment ({}) : {}", url, e.getMessage());
-            throw new IllegalStateException("Le service IA sentiment (FastAPI sur " + aiServiceUrl + ") n'est pas joignable. Veuillez démarrer l'IA service.", e);
+            throw new IllegalStateException("Le moteur d'analyse de sentiment IA est momentanément indisponible. Veuillez réessayer dans un instant.", e);
         } catch (Exception e) {
             log.error("Erreur lors de l'analyse de sentiment : {}", e.getMessage());
             throw new RuntimeException("Échec de l'analyse de sentiment IA : " + e.getMessage(), e);

@@ -9,6 +9,7 @@ import com.marketsimulator.service.market.MarketDataIngestionService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -45,36 +46,46 @@ public class PortfolioService {
     public Portfolio ensurePortfolio(Long userId, Long sessionId) {
         long sId = (sessionId != null) ? sessionId : 0L;
         return portfolioRepository.findByUserIdAndSessionId(userId, sId).orElseGet(() -> {
-            User user = userRepository.findById(userId)
-                    .orElseThrow(() -> new RuntimeException("User not found: " + userId));
-            Portfolio portfolio = Portfolio.builder()
-                    .user(user)
-                    .sessionId(sId)
-                    .cashBalance(initialCash)
-                    .build();
-            return portfolioRepository.save(portfolio);
+            portfolioRepository.insertIgnorePortfolio(userId, sId, initialCash);
+            return portfolioRepository.findByUserIdAndSessionId(userId, sId).orElseGet(() -> {
+                User user = userRepository.findById(userId)
+                        .orElseThrow(() -> new RuntimeException("User not found: " + userId));
+                Portfolio portfolio = Portfolio.builder()
+                        .user(user)
+                        .sessionId(sId)
+                        .cashBalance(initialCash)
+                        .build();
+                try {
+                    return portfolioRepository.saveAndFlush(portfolio);
+                } catch (DataIntegrityViolationException dup) {
+                    return portfolioRepository.findByUserIdAndSessionId(userId, sId)
+                            .orElseThrow(() -> dup);
+                }
+            });
         });
     }
 
     @Transactional
     public PortfolioSummaryDto injectCash(Long userId, Long sessionId, BigDecimal amount, String reason) {
         long sId = (sessionId != null) ? sessionId : 0L;
-        Portfolio portfolio = ensurePortfolio(userId, sId);
-        if (amount != null && amount.compareTo(BigDecimal.ZERO) > 0) {
-            portfolio.setCashBalance(portfolio.getCashBalance().add(amount));
-            portfolioRepository.save(portfolio);
+        if (amount == null || amount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Le montant du transfert doit être strictement positif");
         }
+        Portfolio portfolio = portfolioRepository.findByUserIdAndSessionIdWithLock(userId, sId)
+                .orElseGet(() -> ensurePortfolio(userId, sId));
+        portfolio.setCashBalance(portfolio.getCashBalance().add(amount));
+        portfolioRepository.save(portfolio);
         return getSummary(userId, sId);
     }
 
     // ── Portfolio summary ─────────────────────────────────────────────────────
 
-    @Transactional(readOnly = true)
+    @Transactional
     public PortfolioSummaryDto getSummary(Long userId) {
         return getSummary(userId, 0L);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public PortfolioSummaryDto getSummary(Long userId, Long sessionId) {
         long sId = (sessionId != null) ? sessionId : 0L;
         Portfolio portfolio = ensurePortfolio(userId, sId);
@@ -112,12 +123,12 @@ public class PortfolioService {
 
     // ── Positions ─────────────────────────────────────────────────────────────
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<PositionDto> listPositions(Long userId) {
         return listPositions(userId, 0L);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<PositionDto> listPositions(Long userId, Long sessionId) {
         long sId = (sessionId != null) ? sessionId : 0L;
         Portfolio portfolio = ensurePortfolio(userId, sId);
@@ -192,12 +203,12 @@ public class PortfolioService {
 
     // ── Trade history ─────────────────────────────────────────────────────────
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<TradeDto> listTrades(Long userId, int limit) {
         return listTrades(userId, 0L, limit);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional
     public List<TradeDto> listTrades(Long userId, Long sessionId, int limit) {
         long sId = (sessionId != null) ? sessionId : 0L;
         Portfolio portfolio = ensurePortfolio(userId, sId);

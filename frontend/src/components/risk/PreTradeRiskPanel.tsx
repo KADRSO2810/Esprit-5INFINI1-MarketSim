@@ -179,6 +179,37 @@ export const PreTradeRiskPanel: React.FC<PreTradeRiskPanelProps> = ({
             </div>
           )}
 
+          {/* Paiement par Carte d'Actif */}
+          {assessment.assetCardLabel != null && (
+            <div className="rounded-lg bg-[#0B1220]/80 border border-subtle/80 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+              <div>
+                <div className="text-[10px] text-slate-400">
+                  Carte source : <span className="text-slate-200 font-semibold">{assessment.assetCardLabel}</span>
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  Carte Liquidité : ${(assessment.freeLiquidityCash ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <span className="text-slate-300">
+                    ${(assessment.assetCardBalance ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                  <span className="text-slate-600">→</span>
+                  <span
+                    className={
+                      (assessment.assetCardAfter ?? 0) < 0
+                        ? 'text-rose-400 font-bold'
+                        : 'text-emerald-400 font-bold'
+                    }
+                  >
+                    ${(assessment.assetCardAfter ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Key Risk Metrics Grid */}
           <div className="grid grid-cols-2 gap-2 text-[11px] font-mono tabular-nums">
             {/* Asset Exposure */}

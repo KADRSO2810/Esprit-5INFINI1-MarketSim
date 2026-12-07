@@ -2,8 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { placeMarketOrder, OrderFill, assessPreTradeRisk, PreTradeRiskResponse } from '../api/trading';
 import { multiAssetApi } from '../api/multiAsset';
-import { useToast, AnimatedModal, OrbitalSpinner, AssetLogo, TradingScrollArea, TradingScrollSection } from './ui';
+import { getAssetDisplay } from '../utils/assetCatalog';
+import { useToast, AnimatedModal, OrbitalSpinner, AssetLogo, TradingScrollArea, TradingScrollSection, StatusAlert } from './ui';
 import { PreTradeRiskPanel } from './risk/PreTradeRiskPanel';
+import { notifyPendingOrdersUpdated } from '../hooks/usePendingLimitOrders';
 
 const ORDER_SECTIONS: TradingScrollSection[] = [
   { id: 'section-quote', label: 'Cours' },
@@ -16,7 +18,6 @@ import {
   X,
   TrendingUp,
   TrendingDown,
-  AlertCircle,
   Shield,
   ChevronDown,
   ChevronUp,
@@ -261,6 +262,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
       );
       setFill(result);
       if (result.status === 'PENDING') {
+        notifyPendingOrdersUpdated();
         toast.info(
           `Ordre Limite inscrit au carnet`,
           `${result.side} ${result.quantity} ${result.symbol} @ $${Number(result.price).toFixed(4)}`
@@ -289,13 +291,15 @@ export const OrderModal: React.FC<OrderModalProps> = ({
     <AnimatedModal isOpen={isOpen} onClose={onClose} maxWidthClass="max-w-md">
       {/* Header */}
       <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-subtle bg-[#0B1220] z-10">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
           <AssetLogo symbol={symbol} size="md" />
-          <div>
+          <div className="min-w-0">
             <span className="text-[10px] font-mono uppercase tracking-wider text-sky-400">
-              Market Execution
+              Exécution Marché · {getAssetDisplay(symbol).displaySymbol}
             </span>
-            <h2 className="font-bold text-white text-sm font-mono">{symbol}</h2>
+            <h2 className="font-bold text-white text-sm truncate">
+              {getAssetDisplay(symbol).realName}
+            </h2>
           </div>
         </div>
         <button
@@ -337,7 +341,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
                 : 'Ordre exécuté'}
             </div>
             <div className="text-slate-400 text-xs font-mono tabular-nums mb-5">
-              {fill.side} {fill.quantity} {fill.symbol} @ ${Number(fill.price).toFixed(4)}
+              {fill.side} {fill.quantity} {getAssetDisplay(fill.symbol).realName} ({getAssetDisplay(fill.symbol).displaySymbol}) @ ${Number(fill.price).toFixed(4)}
             </div>
             <div className="bg-[#070B14] border border-subtle rounded-xl p-3.5 grid grid-cols-2 gap-y-2 text-xs font-mono tabular-nums mb-5 text-left">
               <span className="text-slate-500">Prix d'exécution</span>
@@ -745,10 +749,14 @@ export const OrderModal: React.FC<OrderModalProps> = ({
             {/* Pinned / Sticky Footer Action Bar */}
             <div className="shrink-0 px-5 py-3.5 border-t border-subtle bg-[#070B14] space-y-2">
               {error && (
-                <div className="flex items-start gap-2 text-rose-300 text-xs bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2.5">
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <span className="leading-snug">{error}</span>
-                </div>
+                <StatusAlert
+                  variant="error"
+                  compact
+                  title="Ordre refusé"
+                  message={error}
+                  animKey={error}
+                  onDismiss={() => setError(null)}
+                />
               )}
 
               <button

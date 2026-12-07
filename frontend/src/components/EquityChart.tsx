@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { BacktestEquityPoint } from '../api/backtest';
 import { EmptyState } from './ui';
+import { useTheme } from '../context/ThemeContext';
 import { TrendingUp } from 'lucide-react';
 
 interface RunSeries {
@@ -15,6 +16,7 @@ interface EquityChartProps {
 }
 
 export const EquityChart: React.FC<EquityChartProps> = ({ series, height = 320 }) => {
+  const { isDark } = useTheme();
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [width, setWidth] = useState<number>(800);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -127,7 +129,12 @@ export const EquityChart: React.FC<EquityChartProps> = ({ series, height = 320 }
       </div>
 
       {/* SVG Canvas */}
-      <div ref={containerRef} className="relative w-full bg-[#070B14]/60 rounded-lg border border-subtle overflow-hidden select-none">
+      <div
+        ref={containerRef}
+        className={`relative w-full rounded-lg border border-subtle overflow-hidden select-none transition-colors ${
+          isDark ? 'bg-[#070B14]/60' : 'bg-slate-50/90'
+        }`}
+      >
         <svg
           width={width}
           height={height}

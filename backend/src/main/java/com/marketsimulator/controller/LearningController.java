@@ -99,6 +99,14 @@ public class LearningController {
         return ResponseEntity.ok(learningService.getUserLearningProfile(user));
     }
 
+    @Operation(summary = "Lister les récompenses officielles de certification attribuées par l'administrateur")
+    @GetMapping("/rewards")
+    public ResponseEntity<List<CertificationRewardDtos.CertificationRewardDto>> getUserRewards(
+            @AuthenticationPrincipal UserDetails userDetails) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(learningService.getUserRewards(user));
+    }
+
     @Operation(summary = "Récupérer le classement compétitif des traders (Leaderboard)")
     @GetMapping("/leaderboard")
     public ResponseEntity<List<LeaderboardTraderDto>> getLeaderboard(

@@ -1,6 +1,9 @@
 import React, { useState, useEffect } from 'react';
-import { TrendingUp, TrendingDown, ShieldCheck, Landmark, Bot, Activity } from 'lucide-react';
+import { TrendingUp, TrendingDown, ShieldCheck, Landmark, Bot } from 'lucide-react';
 import { getLastQuotes, MarketQuote } from '../../api/market';
+import { useTheme } from '../../context/ThemeContext';
+import { AssetLogo } from './AssetLogo';
+import { getAssetDisplay } from '../../utils/assetCatalog';
 
 interface TickerAsset {
   symbol: string;
@@ -28,6 +31,7 @@ const DEFAULT_TICKER_DATA: TickerAsset[] = [
 ];
 
 export const LiveMarketTickerTape: React.FC = () => {
+  const { isDark } = useTheme();
   const [items, setItems] = useState<TickerAsset[]>(DEFAULT_TICKER_DATA);
 
   // Synchronisation 100% avec les cotations réelles (aucun tick aléatoire synthétique)
@@ -69,23 +73,55 @@ export const LiveMarketTickerTape: React.FC = () => {
   }, []);
 
   return (
-    <div className="relative w-full overflow-hidden border-b border-slate-800/80 bg-gradient-to-r from-[#070B14] via-[#0B1220] to-[#070B14] select-none text-[11px] font-mono z-10 ticker-wrap">
-      {/* Left Gradient Fade Mask */}
-      <div className="pointer-events-none absolute left-0 top-0 bottom-0 w-12 z-20 bg-gradient-to-r from-[#070B14] to-transparent" />
+    <div
+      className={`relative w-full overflow-hidden border-b select-none text-[11px] font-mono z-10 ticker-wrap backdrop-blur-md transition-colors duration-300 ${
+        isDark
+          ? 'border-slate-800/80 bg-gradient-to-r from-[#070B14]/88 via-[#0B1220]/90 to-[#070B14]/88'
+          : 'border-slate-200/90 bg-gradient-to-r from-white/88 via-slate-50/92 to-white/88'
+      }`}
+    >
+      {/* Left Live Pill + Gradient Fade Mask */}
+      <div
+        className={`hidden sm:flex items-center gap-1.5 absolute left-0 top-0 bottom-0 pl-3 pr-4 z-30 border-r ${
+          isDark
+            ? 'bg-[#070B14] border-slate-800/80 shadow-[8px_0_16px_-4px_rgba(7,11,20,0.9)]'
+            : 'bg-white border-slate-200 shadow-[8px_0_16px_-6px_rgba(15,23,42,0.12)]'
+        }`}
+      >
+        <span className="relative flex h-2 w-2">
+          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+          <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500" />
+        </span>
+        <span
+          className={`text-[9px] font-bold tracking-widest uppercase ${
+            isDark ? 'text-emerald-400' : 'text-emerald-700'
+          }`}
+        >
+          LIVE FEED
+        </span>
+      </div>
       {/* Right Gradient Fade Mask */}
-      <div className="pointer-events-none absolute right-0 top-0 bottom-0 w-12 z-20 bg-gradient-to-l from-[#070B14] to-transparent" />
+      <div
+        className={`pointer-events-none absolute right-0 top-0 bottom-0 w-14 z-20 bg-gradient-to-l ${
+          isDark ? 'from-[#070B14] to-transparent' : 'from-white to-transparent'
+        }`}
+      />
 
       {/* Floating Ticker Stream */}
-      <div className="flex w-max ticker-track py-1.5 animate-marquee hover:pause">
+      <div className="flex w-max ticker-track py-1.5 pl-24 animate-marquee hover:pause">
         {[...items, ...items].map((asset, index) => {
           const isUp = asset.changePct >= 0;
 
           return (
             <div
               key={`${asset.symbol}-${index}`}
-              className="flex items-center gap-2 px-3.5 py-0.5 mx-1 rounded-md transition-all duration-300 ticker-item-hover bg-[#101A2B]/60 border border-slate-800/80 text-slate-300"
+              className={`flex items-center gap-2 px-3.5 py-0.5 mx-1 rounded-md transition-colors duration-150 ticker-item-hover border ${
+                isDark
+                  ? 'bg-[#101A2B]/80 border-slate-800/80 text-slate-300'
+                  : 'bg-white border-slate-200/90 text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+              }`}
             >
-              {/* Category Icon */}
+              {/* Category Icon / Real Asset Logo */}
               {asset.type === 'ACTUARY' ? (
                 <ShieldCheck className="w-3.5 h-3.5 text-purple-400 shrink-0 animate-pulse" />
               ) : asset.type === 'BANK' ? (
@@ -93,13 +129,24 @@ export const LiveMarketTickerTape: React.FC = () => {
               ) : asset.type === 'INDEX' ? (
                 <Bot className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               ) : (
-                <Activity className="w-3 h-3 text-sky-400 shrink-0 opacity-70" />
+                <AssetLogo symbol={asset.symbol} size="xs" />
               )}
 
-              {/* Symbol & Name */}
-              <span className="font-bold text-white tracking-tight">
-                {asset.symbol.replace('BINANCE:', '')}
-              </span>
+              {/* Real Name & Clean Symbol */}
+              {asset.type === 'ACTUARY' || asset.type === 'BANK' || asset.type === 'INDEX' ? (
+                <span className="font-bold text-white tracking-tight">
+                  {asset.name}
+                </span>
+              ) : (
+                <>
+                  <span className="font-bold text-white tracking-tight">
+                    {getAssetDisplay(asset.symbol, asset.name).shortName}
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    {getAssetDisplay(asset.symbol, asset.name).displaySymbol}
+                  </span>
+                </>
+              )}
 
               {/* Value / Price */}
               <span className="font-semibold text-slate-200">

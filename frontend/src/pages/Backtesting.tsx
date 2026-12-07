@@ -1,4 +1,4 @@
-﻿import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   launchBacktest,
   getBacktestRuns,
@@ -8,6 +8,8 @@ import {
   BacktestRunResponse,
   BacktestTrade,
   BacktestEquityPoint,
+  BacktestStrategy,
+  BacktestParams,
 } from '../api/backtest';
 import { AppShell } from '../components/layout/AppShell';
 import { EquityChart } from '../components/EquityChart';
@@ -41,7 +43,57 @@ import {
   Calendar,
   ShieldAlert,
   Sliders,
+  Zap,
+  Sparkles,
 } from 'lucide-react';
+
+interface StrategyOption {
+  id: BacktestStrategy;
+  name: string;
+  shortTag: string;
+  family: string;
+  description: string;
+  accentClass: string;
+}
+
+const STRATEGY_OPTIONS: StrategyOption[] = [
+  {
+    id: 'SMA_CROSS',
+    name: 'SMA Crossover',
+    shortTag: 'SMA',
+    family: 'Suivi de Tendance',
+    description: 'Golden / Death Cross entre moyenne mobile rapide et lente.',
+    accentClass: 'border-sky-400/70 bg-sky-500/15 text-sky-300',
+  },
+  {
+    id: 'RSI_MEAN_REVERSION',
+    name: 'RSI Survente / Surachat',
+    shortTag: 'RSI',
+    family: 'Oscillateur Momentum',
+    description: 'Achète les excès baissiers (RSI ≤ seuil) et vend en surachat.',
+    accentClass: 'border-emerald-400/70 bg-emerald-500/15 text-emerald-300',
+  },
+  {
+    id: 'BOLLINGER_BANDS',
+    name: 'Bandes de Bollinger',
+    shortTag: 'BB(σ)',
+    family: 'Volatilité Statistique',
+    description: 'Retour à la moyenne sur enveloppe dynamique μ ± k·σ.',
+    accentClass: 'border-violet-400/70 bg-violet-500/15 text-violet-300',
+  },
+];
+
+function formatStrategySummary(run: BacktestRunResponse): string {
+  const strat = (run.strategy || 'SMA_CROSS').toUpperCase();
+  const p = run.params || {};
+  if (strat === 'RSI_MEAN_REVERSION') {
+    return `RSI(${p.period ?? 14}) ${p.oversold ?? 30}/${p.overbought ?? 70}`;
+  }
+  if (strat === 'BOLLINGER_BANDS') {
+    return `BB(${p.period ?? 20}, ${p.stdDev ?? 2}σ)`;
+  }
+  return `SMA ${p.fast ?? 10}/${p.slow ?? 30}`;
+}
 
 export const Backtesting: React.FC = () => {
   const toast = useToast();
@@ -49,8 +101,14 @@ export const Backtesting: React.FC = () => {
   const [symbol, setSymbol] = useState('AAPL');
   const [resolution, setResolution] = useState('15');
   const [rangeDays, setRangeDays] = useState(14);
+  const [strategy, setStrategy] = useState<BacktestStrategy>('SMA_CROSS');
   const [fastSma, setFastSma] = useState(10);
   const [slowSma, setSlowSma] = useState(30);
+  const [rsiPeriod, setRsiPeriod] = useState(14);
+  const [rsiOversold, setRsiOversold] = useState(30);
+  const [rsiOverbought, setRsiOverbought] = useState(70);
+  const [bbPeriod, setBbPeriod] = useState(20);
+  const [bbStdDev, setBbStdDev] = useState(2.0);
   const [initialCash, setInitialCash] = useState(100000);
 
   const [runs, setRuns] = useState<BacktestRunResponse[]>([]);
@@ -159,11 +217,33 @@ export const Backtesting: React.FC = () => {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (fastSma >= slowSma) {
-      setErrorMsg(
-        `La SMA Rapide (${fastSma}) doit être strictement inférieure à la SMA Lente (${slowSma}).`
-      );
-      return;
+    let params: BacktestParams = {};
+    if (strategy === 'SMA_CROSS') {
+      if (fastSma >= slowSma) {
+        setErrorMsg(
+          `La SMA Rapide (${fastSma}) doit être strictement inférieure à la SMA Lente (${slowSma}).`
+        );
+        return;
+      }
+      params = { fast: Number(fastSma), slow: Number(slowSma) };
+    } else if (strategy === 'RSI_MEAN_REVERSION') {
+      if (rsiOversold >= rsiOverbought) {
+        setErrorMsg(
+          `Le seuil de survente (${rsiOversold}) doit être inférieur au seuil de surachat (${rsiOverbought}).`
+        );
+        return;
+      }
+      params = {
+        period: Number(rsiPeriod),
+        oversold: Number(rsiOversold),
+        overbought: Number(rsiOverbought),
+      };
+    } else if (strategy === 'BOLLINGER_BANDS') {
+      if (bbPeriod < 5) {
+        setErrorMsg('La période Bollinger doit être d’au moins 5 bougies.');
+        return;
+      }
+      params = { period: Number(bbPeriod), stdDev: Number(bbStdDev) };
     }
 
     const now = Math.floor(Date.now() / 1000);
@@ -176,8 +256,8 @@ export const Backtesting: React.FC = () => {
         resolution,
         fromEpochSec: fromSec,
         toEpochSec: now,
-        strategy: 'SMA_CROSS',
-        params: { fast: Number(fastSma), slow: Number(slowSma) },
+        strategy,
+        params,
         initialCash: Number(initialCash),
       });
 
@@ -186,7 +266,10 @@ export const Backtesting: React.FC = () => {
       setSelectedRun(newRun);
       setSelectedEquity([]);
       setTrades([]);
-      toast.info('Simulation lancée', `Backtest #${newRun.id} sur ${newRun.symbol} démarré.`);
+      toast.info(
+        'Simulation lancée',
+        `Backtest #${newRun.id} (${formatStrategySummary(newRun)}) sur ${newRun.symbol} démarré.`
+      );
     } catch (err: unknown) {
       const msg =
         (err as { response?: { data?: { message?: string } } })?.response?.data?.message ??
@@ -198,17 +281,35 @@ export const Backtesting: React.FC = () => {
     }
   };
 
+  const applyScenarioPreset = (preset: 'TREND_SMA' | 'RSI_REBOUND' | 'BB_VOLATILITY') => {
+    setErrorMsg(null);
+    if (preset === 'TREND_SMA') {
+      setStrategy('SMA_CROSS');
+      setFastSma(10);
+      setSlowSma(30);
+    } else if (preset === 'RSI_REBOUND') {
+      setStrategy('RSI_MEAN_REVERSION');
+      setRsiPeriod(14);
+      setRsiOversold(30);
+      setRsiOverbought(70);
+    } else {
+      setStrategy('BOLLINGER_BANDS');
+      setBbPeriod(20);
+      setBbStdDev(2.0);
+    }
+  };
+
   const chartSeries = [];
   if (selectedRun && selectedEquity.length > 0) {
     chartSeries.push({
-      label: `Run #${selectedRun.id} (${selectedRun.symbol} SMA ${selectedRun.params.fast}/${selectedRun.params.slow})`,
+      label: `Run #${selectedRun.id} (${selectedRun.symbol} · ${formatStrategySummary(selectedRun)})`,
       color: '#38BDF8',
       points: selectedEquity,
     });
   }
   if (compareRun && compareEquity.length > 0) {
     chartSeries.push({
-      label: `Run #${compareRun.id} (${compareRun.symbol} SMA ${compareRun.params.fast}/${compareRun.params.slow})`,
+      label: `Run #${compareRun.id} (${compareRun.symbol} · ${formatStrategySummary(compareRun)})`,
       color: '#8B5CF6',
       points: compareEquity,
     });
@@ -218,7 +319,7 @@ export const Backtesting: React.FC = () => {
     <AppShell
       section="Quantitative"
       title="Quantitative Backtesting"
-      badge="Finnhub OHLCV · SMA Crossover"
+      badge="Finnhub OHLCV · SMA · RSI · Bollinger"
     >
       <PageTransition className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
         {/* Left Column: Config + History */}
@@ -284,38 +385,170 @@ export const Backtesting: React.FC = () => {
                 </div>
               </div>
 
+              {/* Sélection de l'Algorithme / Scénario Quantitatif */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="block text-[11px] font-medium text-slate-300">
+                    Scénario / Algorithme Quantitatif
+                  </label>
+                  <span className="text-[10px] font-mono text-sky-400 flex items-center gap-1">
+                    <Sparkles className="w-3 h-3" /> 3 Moteurs Actifs
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2">
+                  {STRATEGY_OPTIONS.map((opt) => {
+                    const active = strategy === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => applyScenarioPreset(
+                          opt.id === 'SMA_CROSS'
+                            ? 'TREND_SMA'
+                            : opt.id === 'RSI_MEAN_REVERSION'
+                            ? 'RSI_REBOUND'
+                            : 'BB_VOLATILITY'
+                        )}
+                        className={`text-left p-2.5 rounded-xl border transition-all ${
+                          active
+                            ? `${opt.accentClass} shadow-sm`
+                            : 'bg-[#070B14]/70 border-subtle text-slate-300 hover:border-strong hover:bg-[#0D1628]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-xs text-white flex items-center gap-1.5">
+                            {opt.id === 'SMA_CROSS' && <TrendingUp className="w-3.5 h-3.5 text-sky-400" />}
+                            {opt.id === 'RSI_MEAN_REVERSION' && <Zap className="w-3.5 h-3.5 text-emerald-400" />}
+                            {opt.id === 'BOLLINGER_BANDS' && <Activity className="w-3.5 h-3.5 text-violet-400" />}
+                            {opt.name}
+                          </span>
+                          <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-[#070B14]/80 border border-subtle text-slate-300">
+                            {opt.family}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+                          {opt.description}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div className="p-3.5 rounded-xl bg-[#070B14]/70 border border-subtle space-y-3">
                 <div className="text-[10px] font-mono uppercase tracking-wider text-sky-400 font-semibold flex items-center gap-1.5">
-                  <Activity className="w-3.5 h-3.5" /> Paramètres SMA Crossover
+                  <Activity className="w-3.5 h-3.5" />
+                  {strategy === 'SMA_CROSS' && 'Paramètres SMA Crossover'}
+                  {strategy === 'RSI_MEAN_REVERSION' && 'Paramètres RSI Mean Reversion'}
+                  {strategy === 'BOLLINGER_BANDS' && 'Paramètres Bandes de Bollinger'}
                 </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">
-                      SMA Rapide (fast)
-                    </label>
-                    <input
-                      type="number"
-                      min={2}
-                      max={100}
-                      value={fastSma}
-                      onChange={(e) => setFastSma(Number(e.target.value))}
-                      className="w-full bg-[#101A2B] border border-subtle text-white font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-sky-400"
-                    />
+
+                {strategy === 'SMA_CROSS' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        SMA Rapide (fast)
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={100}
+                        value={fastSma}
+                        onChange={(e) => setFastSma(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-white font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-sky-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        SMA Lente (slow)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={200}
+                        value={slowSma}
+                        onChange={(e) => setSlowSma(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-white font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-sky-400"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[10px] text-slate-400 mb-1">
-                      SMA Lente (slow)
-                    </label>
-                    <input
-                      type="number"
-                      min={3}
-                      max={200}
-                      value={slowSma}
-                      onChange={(e) => setSlowSma(Number(e.target.value))}
-                      className="w-full bg-[#101A2B] border border-subtle text-white font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-sky-400"
-                    />
+                )}
+
+                {strategy === 'RSI_MEAN_REVERSION' && (
+                  <div className="grid grid-cols-3 gap-2.5">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Période RSI
+                      </label>
+                      <input
+                        type="number"
+                        min={2}
+                        max={100}
+                        value={rsiPeriod}
+                        onChange={(e) => setRsiPeriod(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-white font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Survente (BUY)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={49}
+                        value={rsiOversold}
+                        onChange={(e) => setRsiOversold(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-emerald-300 font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Surachat (SELL)
+                      </label>
+                      <input
+                        type="number"
+                        min={51}
+                        max={95}
+                        value={rsiOverbought}
+                        onChange={(e) => setRsiOverbought(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-rose-300 font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {strategy === 'BOLLINGER_BANDS' && (
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Période SMA (N)
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={200}
+                        value={bbPeriod}
+                        onChange={(e) => setBbPeriod(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-white font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-slate-400 mb-1">
+                        Écart-type (k·σ)
+                      </label>
+                      <input
+                        type="number"
+                        min={0.5}
+                        max={4.0}
+                        step={0.1}
+                        value={bbStdDev}
+                        onChange={(e) => setBbStdDev(Number(e.target.value))}
+                        className="w-full bg-[#101A2B] border border-subtle text-violet-300 font-mono tabular-nums text-xs px-2.5 py-2 rounded-lg focus:outline-none focus:border-violet-400"
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -402,8 +635,8 @@ export const Backtesting: React.FC = () => {
                           <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#101A2B] text-slate-300 border border-subtle">
                             {r.resolution}
                           </span>
-                          <span className="text-[10px] font-mono text-slate-400">
-                            {r.params.fast}/{r.params.slow}
+                          <span className="text-[10px] font-mono text-slate-400 truncate">
+                            {formatStrategySummary(r)}
                           </span>
                         </div>
 
@@ -480,7 +713,7 @@ export const Backtesting: React.FC = () => {
                       {loadingDetails && <RefreshCw className="w-4 h-4 text-sky-400 animate-spin" />}
                     </h2>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/25">
-                      {selectedRun.strategy} ({selectedRun.params.fast}/{selectedRun.params.slow})
+                      {formatStrategySummary(selectedRun)}
                     </span>
                     <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#070B14] text-slate-300 border border-subtle">
                       TF {selectedRun.resolution}
@@ -526,7 +759,7 @@ export const Backtesting: React.FC = () => {
                     variant="centerpiece"
                     badge={`QUANT ENGINE · ${selectedRun.status}`}
                     title="Simulation quantitative en cours…"
-                    subtitle="Récupération des chandeliers historiques et calcul des croisements SMA & ratio de Sharpe."
+                    subtitle="Récupération des chandeliers historiques et calcul des signaux algorithmiques & ratio de Sharpe."
                   />
                 ))}
 
@@ -640,7 +873,7 @@ export const Backtesting: React.FC = () => {
                           compact
                           icon={Activity}
                           title="Aucun signal déclenché"
-                          description="Aucun croisement SMA détecté sur cet intervalle temporel."
+                          description="Aucun signal d'achat ou de vente déclenché par cet algorithme sur cet intervalle temporel."
                         />
                       ) : (
                         <div className="max-h-80 overflow-y-auto overflow-x-auto">
@@ -708,7 +941,7 @@ export const Backtesting: React.FC = () => {
               <EmptyState
                 icon={BarChart3}
                 title="Aucun backtest sélectionné"
-                description="Configurez les paramètres SMA et la fenêtre temporelle à gauche pour démarrer une simulation."
+                description="Choisissez un algorithme (SMA, RSI, Bandes de Bollinger) et configurez la fenêtre temporelle à gauche pour démarrer une simulation."
               />
             </div>
           )}

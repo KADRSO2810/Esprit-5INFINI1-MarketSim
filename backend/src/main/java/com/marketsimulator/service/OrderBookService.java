@@ -10,6 +10,7 @@ import com.marketsimulator.service.market.MarketDataIngestionService;
 import com.marketsimulator.service.multiasset.MultiAssetMarketService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -28,6 +29,10 @@ public class OrderBookService {
     private final MarketDataIngestionService ingestionService;
     @Lazy private final MultiAssetMarketService multiAssetMarketService;
     @Lazy private final OrderService orderService;
+
+    @Autowired(required = false)
+    @Lazy
+    private PreTradeRiskService preTradeRiskService;
 
     /**
      * Génère un carnet d'ordres Level 2 (profondeur de marché) temps réel
@@ -157,6 +162,10 @@ public class OrderBookService {
         BigDecimal limitPrice = request.getLimitPrice();
         if (limitPrice == null || limitPrice.compareTo(BigDecimal.ZERO) <= 0) {
             throw new IllegalArgumentException("Le prix limite est obligatoire et doit être strictement positif.");
+        }
+
+        if (preTradeRiskService != null) {
+            preTradeRiskService.validateOrderOrThrow(userId, request, sId, limitPrice);
         }
 
         LimitOrder order = LimitOrder.builder()

@@ -1,6 +1,8 @@
 package com.marketsimulator.repository;
 
+import com.marketsimulator.domain.StressModel;
 import com.marketsimulator.domain.StressRun;
+import com.marketsimulator.domain.StressScenario;
 import com.marketsimulator.domain.User;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.stereotype.Repository;
@@ -20,4 +22,8 @@ public interface StressRunRepository extends JpaRepository<StressRun, Long> {
     }
 
     List<StressRun> findAllByOrderByCreatedAtDesc();
+
+    List<StressRun> findByScenario(StressScenario scenario);
+
+    List<StressRun> findByModel(StressModel model);
 }

@@ -20,4 +20,5 @@ public class UserBadgeDto {
     private LocalDateTime unlockedAt;
     private BigDecimal scorePercentage;
     private String certificateId;
+    private CertificationRewardDtos.CertificationRewardDto reward;
 }

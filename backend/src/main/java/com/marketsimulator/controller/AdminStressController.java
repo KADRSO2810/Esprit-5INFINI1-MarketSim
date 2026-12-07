@@ -54,6 +54,15 @@ public class AdminStressController {
         return ResponseEntity.ok(model);
     }
 
+    @Operation(summary = "Supprimer un modèle ML entraîné et ses simulations associées")
+    @DeleteMapping("/models/{id}")
+    public ResponseEntity<java.util.Map<String, Object>> deleteModel(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @PathVariable Long id) {
+        User user = resolveUser(userDetails);
+        return ResponseEntity.ok(stressTestingService.deleteModel(id, user));
+    }
+
     @Operation(summary = "Télécharger le template CSV d'importation bancaire")
     @GetMapping(value = "/template", produces = "text/csv")
     public ResponseEntity<Resource> downloadTemplate() {

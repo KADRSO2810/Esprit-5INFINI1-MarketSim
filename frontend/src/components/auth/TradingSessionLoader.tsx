@@ -16,7 +16,7 @@ interface TradingSessionLoaderProps {
  */
 export const TradingSessionLoader: React.FC<TradingSessionLoaderProps> = ({
   title = 'Market Simulator Terminal',
-  subtitle = 'Vérification de la session sécurisée JWT...',
+  subtitle = 'Vérification de votre session sécurisée...',
   compact = false,
 }) => {
   return (
@@ -37,7 +37,7 @@ export const TradingSessionLoader: React.FC<TradingSessionLoaderProps> = ({
 
       <div className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/20 bg-cyan-500/5 px-2.5 py-1 text-[10px] font-medium uppercase tracking-wider text-cyan-300">
         <ShieldCheck className="w-3 h-3 text-cyan-400" />
-        <span>Chiffrement TLS · JWT</span>
+        <span>Connexion Chiffrée &amp; Sécurisée</span>
       </div>
     </motion.div>
   );

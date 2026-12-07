@@ -1,6 +1,12 @@
 export type DuelOpponentType = 'AI_QUANT' | 'HUMAN';
 
-export type DuelBotProfile = 'HFT_MOMENTUM' | 'ALPHA_MEAN_REVERSION' | 'CTA_TREND_BREAKOUT';
+export type DuelBotProfile =
+  | 'AI_DEBUTANT'
+  | 'AI_MOYEN'
+  | 'AI_INTERMEDIAIRE'
+  | 'HFT_MOMENTUM'
+  | 'ALPHA_MEAN_REVERSION'
+  | 'CTA_TREND_BREAKOUT';
 
 export type DuelStatus = 'PENDING' | 'ACTIVE' | 'COMPLETED' | 'EXPIRED';
 
@@ -85,7 +91,8 @@ export interface CreateAiDuelPayload {
 }
 
 export interface CreateFriendDuelPayload {
-  friendEmail: string;
+  friendPseudo?: string;
+  friendEmail?: string;
   scenarioId: string;
 }
 

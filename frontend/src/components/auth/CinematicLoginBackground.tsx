@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'framer-motion';
 import { AnimatedCandlestickBackground } from './AnimatedCandlestickBackground';
+import { useTheme } from '../../context/ThemeContext';
 
 const FLOATING_BADGES = [
   { label: 'BTC/USDT', delta: '+2.41%', up: true, pos: 'top-10 left-8' },
@@ -9,8 +10,14 @@ const FLOATING_BADGES = [
 ];
 
 export const CinematicLoginBackground: React.FC = () => {
+  const { isDark } = useTheme();
+
   return (
-    <div className="fixed inset-0 overflow-hidden pointer-events-none select-none z-0 bg-[#050811]">
+    <div
+      className={`fixed inset-0 overflow-hidden pointer-events-none select-none z-0 transition-colors duration-500 ${
+        isDark ? 'bg-[#050811]' : 'bg-gradient-to-br from-slate-50 via-sky-50/75 to-indigo-50/70'
+      }`}
+    >
       {/* Architectural perspective grid */}
       <div
         className="absolute inset-0 opacity-[0.04]"
@@ -35,8 +42,9 @@ export const CinematicLoginBackground: React.FC = () => {
       <div
         className="absolute inset-0"
         style={{
-          background:
-            'radial-gradient(circle at 60% 50%, rgba(5,8,17,0.28) 0%, rgba(5,8,17,0.72) 65%, rgba(5,8,17,0.92) 100%)',
+          background: isDark
+            ? 'radial-gradient(circle at 60% 50%, rgba(5,8,17,0.28) 0%, rgba(5,8,17,0.72) 65%, rgba(5,8,17,0.92) 100%)'
+            : 'radial-gradient(circle at 60% 50%, rgba(248,250,252,0.18) 0%, rgba(241,245,249,0.52) 65%, rgba(226,232,240,0.75) 100%)',
         }}
       />
 

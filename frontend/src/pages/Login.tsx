@@ -8,18 +8,20 @@ import {
   MotionItem,
   OrbitalSpinner,
   LivePulseDot,
+  ThemeToggle,
   useToast,
+  StatusAlert,
 } from '../components/ui';
 import {
   AuthenticationSuccessAnimation,
   CinematicLoginBackground,
   useAuthTransition,
 } from '../components/auth';
+import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import {
   TrendingUp,
   Lock,
   Mail,
-  AlertCircle,
   ArrowRight,
   ShieldAlert,
   Bot,
@@ -93,7 +95,7 @@ export const Login: React.FC = () => {
         } else if (err.response?.data?.message) {
           setError(err.response.data.message);
         } else {
-          setError('Impossible de se connecter au serveur backend.');
+          setError('Service temporairement indisponible. Veuillez réessayer dans un instant.');
         }
       } else {
         setError('Une erreur inattendue est survenue.');
@@ -107,6 +109,10 @@ export const Login: React.FC = () => {
     <div className="min-h-screen bg-[#070B14] flex relative overflow-hidden">
       {/* Cinematic animated candlestick chart & institutional atmosphere */}
       <CinematicLoginBackground />
+
+      <div className="fixed top-4 right-4 z-30">
+        <ThemeToggle compact />
+      </div>
 
       <div className="relative z-10 w-full max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-10 items-center px-6 py-12">
         {/* Left Institutional Showcase */}
@@ -137,7 +143,7 @@ export const Login: React.FC = () => {
             </h1>
 
             <p className="text-sm text-slate-400 leading-relaxed max-w-lg">
-              Plateforme unifiée combinant flux marché temps réel STOMP, paper trading sous contrôle de VaR 95%,
+              Plateforme unifiée combinant flux marché temps réel, paper trading sous contrôle de VaR 95%,
               backtesting quantitatif et stress testing bancaire par Random Forest &amp; SHAP.
             </p>
           </div>
@@ -148,7 +154,7 @@ export const Login: React.FC = () => {
                 icon: Activity,
                 color: 'text-sky-400',
                 title: 'Live Market & Paper Desk',
-                desc: 'Ticks WebSocket, chandeliers OHLC et contrôle VaR 95%',
+                desc: 'Cotations temps réel, chandeliers OHLC et contrôle VaR 95%',
               },
               {
                 icon: ShieldAlert,
@@ -223,19 +229,20 @@ export const Login: React.FC = () => {
                   <div className="mb-6">
                     <h2 className="text-lg font-bold text-white tracking-tight">Connexion au Terminal</h2>
                     <p className="text-xs text-slate-400 mt-1">
-                      Authentification sécurisée JWT · Accès Salle de Marché
+                      Authentification sécurisée · Accès Salle de Marché
                     </p>
                   </div>
 
                   {error && (
-                    <motion.div
-                      initial={{ opacity: 0, y: -4 }}
-                      animate={{ opacity: 1, y: 0 }}
-                      className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5"
-                    >
-                      <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                      <p className="text-xs text-rose-300 font-medium leading-relaxed">{error}</p>
-                    </motion.div>
+                    <StatusAlert
+                      variant="error"
+                      compact
+                      title="Connexion refusée"
+                      message={error}
+                      animKey={error}
+                      onDismiss={() => setError(null)}
+                      className="mb-5"
+                    />
                   )}
 
                   <form className="space-y-4" onSubmit={handleSubmit}>
@@ -266,12 +273,20 @@ export const Login: React.FC = () => {
                     </div>
 
                     <div>
-                      <label
-                        htmlFor="password"
-                        className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1.5"
-                      >
-                        Mot de Passe
-                      </label>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label
+                          htmlFor="password"
+                          className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300"
+                        >
+                          Mot de Passe
+                        </label>
+                        <Link
+                          to="/forgot-password"
+                          className="text-[11px] font-semibold text-sky-400 hover:text-sky-300 transition"
+                        >
+                          Mot de passe oublié ?
+                        </Link>
+                      </div>
                       <div className="relative rounded-xl transition-shadow focus-within:shadow-[0_0_24px_-8px_rgba(56,189,248,0.45)]">
                         <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-500">
                           <Lock className="h-4 w-4" />
@@ -317,6 +332,23 @@ export const Login: React.FC = () => {
                       )}
                     </button>
                   </form>
+
+                  <GoogleAuthButton
+                    mode="login"
+                    onError={(msg) => setError(msg)}
+                    onSuccess={async (accessToken, gEmail, gPseudo) => {
+                      setEmail(gEmail);
+                      await login(accessToken);
+                      setAuthPhase('success');
+                      toast.success(
+                        'Connexion Google réussie',
+                        `Bienvenue ${gPseudo ? `@${gPseudo}` : gEmail} sur MarketSim Quant !`
+                      );
+                      transitionTimerRef.current = window.setTimeout(() => {
+                        beginTradingEntrance(() => navigate(from, { replace: true }));
+                      }, 700);
+                    }}
+                  />
 
                   <div className="mt-6 pt-5 border-t border-subtle flex items-center justify-between text-xs">
                     <span className="text-slate-400">Nouveau sur la plateforme ?</span>

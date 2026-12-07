@@ -27,8 +27,10 @@ public class CreateStrategyRequest {
     @NotNull(message = "Le type de stratégie est requis")
     private StrategyType strategyType;
 
-    @NotEmpty(message = "Au moins un symbole est requis")
     private List<String> symbols;
+
+    @Builder.Default
+    private Boolean syncWithPortfolio = false;
 
     @Builder.Default
     private String resolution = "1";

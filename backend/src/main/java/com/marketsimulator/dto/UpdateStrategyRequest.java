@@ -17,6 +17,7 @@ import java.util.Map;
 public class UpdateStrategyRequest {
     private String name;
     private List<String> symbols;
+    private Boolean syncWithPortfolio;
     private String resolution;
     private Map<String, Object> params;
     private Boolean autoTrade;

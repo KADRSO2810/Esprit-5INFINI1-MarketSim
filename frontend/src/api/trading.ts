@@ -205,6 +205,11 @@ export interface RiskLimits {
   maxAssetExposurePct: number;
   maxSectorExposurePct: number;
   maxPortfolioExposurePct: number;
+  maxEquityPct?: number;
+  maxCryptoPct?: number;
+  maxForexPct?: number;
+  maxCommodityPct?: number;
+  maxBondPct?: number;
 }
 
 export interface PreTradeRiskRequest {
@@ -242,6 +247,11 @@ export interface PreTradeRiskResponse {
   remainingAvailableExposure: number;
   suggestedMaxQuantity: number;
   limits: RiskLimits;
+  assetClass?: string | null;
+  assetCardLabel?: string | null;
+  assetCardBalance?: number | null;
+  assetCardAfter?: number | null;
+  freeLiquidityCash?: number | null;
   reasons: string[];
   warnings: string[];
   rejections: string[];
@@ -291,6 +301,110 @@ export const getRiskLimits = async (): Promise<RiskLimits> => {
 
 export const updateRiskLimits = async (limits: RiskLimits): Promise<RiskLimits> => {
   const res = await api.put<RiskLimits>('/api/risk/limits', limits);
+  return res.data;
+};
+
+// ── Physical Wallet Asset-Class Cards (Linked to Risk + Structurer HDSF) ──────
+
+export type WalletAssetClass = 'EQUITY' | 'CRYPTO' | 'FOREX' | 'COMMODITY' | 'BOND';
+
+export interface WalletAssetCardItem {
+  id: number;
+  assetClass: WalletAssetClass;
+  assetClassLabel: string;
+  cardLabel: string;
+  cardTheme: 'obsidian' | 'gold' | 'emerald' | 'sapphire' | 'crimson' | string;
+  last4: string;
+  allocatedCash: number;
+  investedValue: number;
+  totalClassExposure: number;
+  exposurePct: number;
+  riskMaxPct: number;
+  riskMaxAmount: number;
+  structurerTargetPct: number;
+  structurerTargetAmount: number;
+  maxFundableNow: number;
+  positionsCount: number;
+  symbolsPreview: string[];
+}
+
+export interface WalletDeckResponse {
+  totalCash: number;
+  freeLiquidityCash: number;
+  allocatedCardsTotal: number;
+  portfolioEquity: number;
+  cashShieldPct: number;
+  cashShieldAmount: number;
+  maxPortfolioExposurePct: number;
+  remainingPortfolioExposureAmount: number;
+  lastStructurerSyncAt?: string | null;
+  riskLimits: RiskLimits;
+  cards: WalletAssetCardItem[];
+  availableAssetClasses: WalletAssetClass[];
+}
+
+export const getWalletDeck = async (sessionId = 0): Promise<WalletDeckResponse> => {
+  const res = await api.get<WalletDeckResponse>('/api/portfolio/wallet-cards', {
+    params: { sessionId },
+  });
+  return res.data;
+};
+
+export const createWalletCard = async (
+  payload: { assetClass: WalletAssetClass; cardLabel?: string; cardTheme?: string },
+  sessionId = 0
+): Promise<WalletDeckResponse> => {
+  const res = await api.post<WalletDeckResponse>('/api/portfolio/wallet-cards', payload, {
+    params: { sessionId },
+  });
+  return res.data;
+};
+
+export const deleteWalletCard = async (
+  cardId: number,
+  sessionId = 0
+): Promise<WalletDeckResponse> => {
+  const res = await api.delete<WalletDeckResponse>(`/api/portfolio/wallet-cards/${cardId}`, {
+    params: { sessionId },
+  });
+  return res.data;
+};
+
+export const fundWalletCard = async (
+  cardId: number,
+  amount: number,
+  direction: 'FROM_LIQUIDITY' | 'TO_LIQUIDITY' = 'FROM_LIQUIDITY',
+  sessionId = 0
+): Promise<WalletDeckResponse> => {
+  const res = await api.post<WalletDeckResponse>(
+    `/api/portfolio/wallet-cards/${cardId}/fund`,
+    { amount, direction },
+    { params: { sessionId } }
+  );
+  return res.data;
+};
+
+export const withdrawAllFromWalletCard = async (
+  cardId: number,
+  sessionId = 0
+): Promise<WalletDeckResponse> => {
+  const res = await api.post<WalletDeckResponse>(
+    `/api/portfolio/wallet-cards/${cardId}/withdraw-all`,
+    {},
+    { params: { sessionId } }
+  );
+  return res.data;
+};
+
+export const applyStructurerToWallet = async (
+  structurerRequest?: Record<string, unknown> | null,
+  sessionId = 0
+): Promise<WalletDeckResponse> => {
+  const res = await api.post<WalletDeckResponse>(
+    '/api/portfolio/wallet-cards/apply-structurer',
+    structurerRequest ?? {},
+    { params: { sessionId } }
+  );
   return res.data;
 };
 

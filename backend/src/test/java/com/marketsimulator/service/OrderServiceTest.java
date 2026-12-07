@@ -1,7 +1,9 @@
 package com.marketsimulator.service;
 
+import com.marketsimulator.domain.AssetClass;
 import com.marketsimulator.domain.Portfolio;
 import com.marketsimulator.domain.Position;
+import com.marketsimulator.domain.WalletAssetCard;
 import com.marketsimulator.dto.MarketOrderRequest;
 import com.marketsimulator.dto.MarketQuoteDto;
 import com.marketsimulator.dto.OrderFillDto;
@@ -11,6 +13,7 @@ import com.marketsimulator.exception.NoRecentPriceException;
 import com.marketsimulator.repository.PortfolioRepository;
 import com.marketsimulator.repository.PositionRepository;
 import com.marketsimulator.repository.TradeRepository;
+import com.marketsimulator.repository.WalletAssetCardRepository;
 import com.marketsimulator.service.market.MarketDataIngestionService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -38,6 +41,7 @@ class OrderServiceTest {
     @Mock private PortfolioRepository portfolioRepository;
     @Mock private PositionRepository positionRepository;
     @Mock private TradeRepository tradeRepository;
+    @Mock private WalletAssetCardRepository walletAssetCardRepository;
     @Mock private MarketDataIngestionService ingestionService;
     @Mock private PortfolioService portfolioService;
     @Mock private PreTradeRiskService preTradeRiskService;
@@ -46,6 +50,7 @@ class OrderServiceTest {
     private OrderService orderService;
 
     private Portfolio portfolio;
+    private WalletAssetCard equityCard;
 
     @BeforeEach
     void setUp() {
@@ -56,8 +61,26 @@ class OrderServiceTest {
                 .cashBalance(new BigDecimal("100000.00"))
                 .build();
 
+        equityCard = WalletAssetCard.builder()
+                .id(10L)
+                .userId(1L)
+                .sessionId(0L)
+                .assetClass(AssetClass.EQUITY)
+                .cardLabel("Carte Actions & ETFs")
+                .cardTheme("sapphire")
+                .last4("4010")
+                .allocatedCash(new BigDecimal("50000.00"))
+                .build();
+
         when(portfolioService.ensurePortfolio(anyLong())).thenReturn(portfolio);
         when(portfolioRepository.findByUserIdWithLock(anyLong())).thenReturn(Optional.of(portfolio));
+        when(walletAssetCardRepository.findByUserIdAndSessionIdAndAssetClassWithLock(anyLong(), anyLong(), eq(AssetClass.EQUITY)))
+                .thenReturn(Optional.of(equityCard));
+        when(walletAssetCardRepository.findByUserIdAndSessionIdAndAssetClassWithLock(anyLong(), anyLong(), eq(AssetClass.CRYPTO)))
+                .thenReturn(Optional.empty());
+        when(walletAssetCardRepository.findByUserIdAndSessionIdOrderByIdAsc(anyLong(), anyLong()))
+                .thenAnswer(i -> java.util.List.of(equityCard));
+        when(walletAssetCardRepository.save(any(WalletAssetCard.class))).thenAnswer(i -> i.getArgument(0));
     }
 
     // ── Fresh quote helper ────────────────────────────────────────────────────
@@ -101,11 +124,12 @@ class OrderServiceTest {
     @DisplayName("BUY - should reject when insufficient cash")
     void buy_insufficientCash_shouldThrow() {
         portfolio.setCashBalance(new BigDecimal("100.00"));
+        equityCard.setAllocatedCash(new BigDecimal("100.00"));
         when(ingestionService.getLatestQuote("AAPL")).thenReturn(freshQuote("AAPL", 190.0));
 
         assertThatThrownBy(() -> orderService.placeMarketOrder(1L, orderRequest("AAPL", "BUY", 10)))
                 .isInstanceOf(InsufficientFundsException.class)
-                .hasMessageContaining("Insufficient cash");
+                .hasMessageContaining("Solde insuffisant sur la carte");
     }
 
     @Test
@@ -257,5 +281,119 @@ class OrderServiceTest {
                 .hasMessageContaining("Dépassement de la limite");
 
         verify(tradeRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("BUY - accepts official MARKET_CLOSE quote on holidays/off-hours without 409 conflict")
+    void buy_marketCloseQuote_shouldFillWithoutStale409() {
+        MarketQuoteDto closeQuote = MarketQuoteDto.builder()
+                .symbol("AAPL")
+                .price(new BigDecimal("355.62"))
+                .ts(Instant.now().minusSeconds(72000)) // 20h old previous session close
+                .source("MARKET_CLOSE")
+                .build();
+        when(ingestionService.getLatestQuote("AAPL")).thenReturn(closeQuote);
+        when(positionRepository.findByPortfolioIdAndSymbol(any(), eq("AAPL"))).thenReturn(Optional.empty());
+        when(portfolioRepository.save(any())).thenReturn(portfolio);
+        when(positionRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(tradeRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        OrderFillDto fill = orderService.placeMarketOrder(1L, orderRequest("AAPL", "BUY", 2));
+
+        assertThat(fill.getStatus()).isEqualTo("FILLED");
+        assertThat(fill.getPrice()).isEqualByComparingTo(new BigDecimal("355.62"));
+    }
+
+    @Test
+    @DisplayName("BUY - refreshes stale YAHOO_LIVE quote directly before throwing")
+    void buy_staleYahooQuote_refreshesLiveBeforeFill() {
+        MarketQuoteDto staleYahoo = MarketQuoteDto.builder()
+                .symbol("AMZN")
+                .price(new BigDecimal("246.77"))
+                .ts(Instant.now().minusSeconds(3600))
+                .source("YAHOO_LIVE")
+                .build();
+        when(ingestionService.getLatestQuote("AMZN")).thenReturn(staleYahoo);
+        FinnhubCandleService mockCandleService = mock(FinnhubCandleService.class);
+        when(mockCandleService.fetchRealtimeYahooQuote("AMZN")).thenReturn(
+                new FinnhubCandleService.YahooQuoteSnapshot(
+                        "AMZN",
+                        new BigDecimal("244.43"),
+                        new BigDecimal("252.29"),
+                        new BigDecimal("-3.11"),
+                        new BigDecimal("246.00"),
+                        new BigDecimal("243.50"),
+                        Instant.now().minusSeconds(3600)
+                )
+        );
+        ReflectionTestUtils.setField(orderService, "finnhubCandleService", mockCandleService);
+
+        when(positionRepository.findByPortfolioIdAndSymbol(any(), eq("AMZN"))).thenReturn(Optional.empty());
+        when(portfolioRepository.save(any())).thenReturn(portfolio);
+        when(positionRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(tradeRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        OrderFillDto fill = orderService.placeMarketOrder(1L, orderRequest("AMZN", "BUY", 1));
+
+        assertThat(fill.getStatus()).isEqualTo("FILLED");
+        assertThat(fill.getPrice()).isEqualByComparingTo(new BigDecimal("244.43"));
+    }
+
+    @Test
+    @DisplayName("BUY - rejette si la carte Actions est vide même avec $100,000 sur Carte Liquidité")
+    void buy_whenLiquidityHighButAssetCardEmpty_shouldReject() {
+        portfolio.setCashBalance(new BigDecimal("100000.00"));
+        equityCard.setAllocatedCash(BigDecimal.ZERO);
+        when(ingestionService.getLatestQuote("META")).thenReturn(freshQuote("META", 610.0));
+
+        assertThatThrownBy(() -> orderService.placeMarketOrder(1L, orderRequest("META", "BUY", 1)))
+                .isInstanceOf(InsufficientFundsException.class)
+                .hasMessageContaining("Solde insuffisant sur la carte");
+
+        verify(tradeRepository, never()).save(any());
+    }
+
+    @Test
+    @DisplayName("BUY - rejette si aucune carte n'existe pour cette classe d'actif")
+    void buy_whenAssetCardMissing_shouldReject() {
+        portfolio.setCashBalance(new BigDecimal("100000.00"));
+        when(ingestionService.getLatestQuote("BINANCE:BTCUSDT")).thenReturn(freshQuote("BINANCE:BTCUSDT", 60000.0));
+
+        assertThatThrownBy(() -> orderService.placeMarketOrder(1L, orderRequest("BINANCE:BTCUSDT", "BUY", 0.1)))
+                .isInstanceOf(InsufficientFundsException.class)
+                .hasMessageContaining("Aucune carte");
+    }
+
+    @Test
+    @DisplayName("BUY débite la carte d'actif et SELL crédite directement Carte Liquidité sans récréditer la carte d'actif")
+    void buyAndSell_routesBuyFromCardAndSellDirectlyToLiquidity() {
+        // Initial : Total cash $100k = $50k Carte Actions + $50k Carte Liquidité
+        equityCard.setAllocatedCash(new BigDecimal("50000.00"));
+        when(ingestionService.getLatestQuote("NVDA")).thenReturn(freshQuote("NVDA", 200.0));
+        when(positionRepository.findByPortfolioIdAndSymbol(any(), eq("NVDA"))).thenReturn(Optional.empty());
+        when(portfolioRepository.save(any())).thenReturn(portfolio);
+        when(positionRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+        when(tradeRepository.save(any())).thenAnswer(i -> i.getArgument(0));
+
+        // BUY 10 NVDA @ $200 = $2,000 -> Carte Actions passe à $48,000, Liquidité reste $50,000
+        orderService.placeMarketOrder(1L, orderRequest("NVDA", "BUY", 10));
+        assertThat(equityCard.getAllocatedCash()).isEqualByComparingTo("48000.00");
+        assertThat(portfolio.getCashBalance()).isEqualByComparingTo("98000.00");
+        BigDecimal freeLiquidityAfterBuy = portfolio.getCashBalance().subtract(equityCard.getAllocatedCash());
+        assertThat(freeLiquidityAfterBuy).isEqualByComparingTo("50000.00");
+
+        // SELL 10 NVDA @ $250 = $2,500 -> Crédité sur Carte Liquidité ($52,500), Carte Actions reste $48,000 !
+        Position pos = Position.builder().portfolio(portfolio).symbol("NVDA")
+                .quantity(new BigDecimal("10")).avgPrice(new BigDecimal("200")).build();
+        when(ingestionService.getLatestQuote("NVDA")).thenReturn(freshQuote("NVDA", 250.0));
+        when(positionRepository.findByPortfolioIdAndSymbolWithLock(any(), eq("NVDA"))).thenReturn(Optional.of(pos));
+        when(positionRepository.findByPortfolioIdAndSymbol(any(), eq("NVDA"))).thenReturn(Optional.of(pos));
+
+        orderService.placeMarketOrder(1L, orderRequest("NVDA", "SELL", 10));
+
+        assertThat(equityCard.getAllocatedCash()).isEqualByComparingTo("48000.00");
+        assertThat(portfolio.getCashBalance()).isEqualByComparingTo("100500.00");
+        BigDecimal freeLiquidityAfterSell = portfolio.getCashBalance().subtract(equityCard.getAllocatedCash());
+        assertThat(freeLiquidityAfterSell).isEqualByComparingTo("52500.00");
     }
 }

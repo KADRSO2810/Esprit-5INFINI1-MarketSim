@@ -19,4 +19,12 @@ public class RegisterRequest {
     @NotBlank(message = "Le mot de passe est requis")
     @Size(min = 8, message = "Le mot de passe doit contenir au moins 8 caractères")
     private String password;
+
+    @Size(min = 3, max = 30, message = "Le pseudo doit contenir entre 3 et 30 caractères")
+    private String pseudo;
+
+    public RegisterRequest(String email, String password) {
+        this.email = email;
+        this.password = password;
+    }
 }

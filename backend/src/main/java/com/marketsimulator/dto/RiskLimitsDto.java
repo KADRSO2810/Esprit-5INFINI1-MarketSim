@@ -35,4 +35,24 @@ public class RiskLimitsDto {
     @DecimalMin(value = "10.00", message = "L'exposition totale doit être d'au moins 10.00%")
     @DecimalMax(value = "200.00", message = "L'exposition totale ne peut excéder 200.00%")
     private BigDecimal maxPortfolioExposurePct;
+
+    @DecimalMin(value = "0.00", message = "Le plafond Actions doit être positif ou nul")
+    @DecimalMax(value = "100.00", message = "Le plafond Actions ne peut excéder 100.00%")
+    private BigDecimal maxEquityPct;
+
+    @DecimalMin(value = "0.00", message = "Le plafond Crypto doit être positif ou nul")
+    @DecimalMax(value = "100.00", message = "Le plafond Crypto ne peut excéder 100.00%")
+    private BigDecimal maxCryptoPct;
+
+    @DecimalMin(value = "0.00", message = "Le plafond Forex doit être positif ou nul")
+    @DecimalMax(value = "100.00", message = "Le plafond Forex ne peut excéder 100.00%")
+    private BigDecimal maxForexPct;
+
+    @DecimalMin(value = "0.00", message = "Le plafond Matières Premières doit être positif ou nul")
+    @DecimalMax(value = "100.00", message = "Le plafond Matières Premières ne peut excéder 100.00%")
+    private BigDecimal maxCommodityPct;
+
+    @DecimalMin(value = "0.00", message = "Le plafond Obligations doit être positif ou nul")
+    @DecimalMax(value = "100.00", message = "Le plafond Obligations ne peut excéder 100.00%")
+    private BigDecimal maxBondPct;
 }

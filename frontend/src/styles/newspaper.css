@@ -1,0 +1,192 @@
+/* Authentic Vintage Financial Broadsheet Reading Stage */
+
+.newspaper-desk-stage {
+  background:
+    radial-gradient(ellipse 85% 65% at 50% 35%, rgba(168, 124, 68, 0.14), transparent 72%),
+    radial-gradient(ellipse 70% 55% at 50% 85%, rgba(64, 38, 18, 0.44), rgba(7, 11, 20, 0.95)),
+    repeating-linear-gradient(
+      90deg,
+      rgba(56, 36, 20, 0.12) 0px,
+      rgba(56, 36, 20, 0.12) 2px,
+      rgba(22, 14, 9, 0.16) 2px,
+      rgba(22, 14, 9, 0.16) 44px
+    );
+}
+
+.newsprint-sheet {
+  background-color: #f4edd9;
+  background-image:
+    radial-gradient(circle at 18% 15%, rgba(255, 250, 236, 0.72), transparent 55%),
+    radial-gradient(circle at 82% 85%, rgba(196, 175, 134, 0.34), transparent 60%),
+    repeating-linear-gradient(
+      0deg,
+      rgba(95, 76, 48, 0.025) 0px,
+      rgba(95, 76, 48, 0.025) 1px,
+      transparent 1px,
+      transparent 3px
+    );
+  color: #1b1916;
+  box-shadow:
+    0 24px 55px -16px rgba(0, 0, 0, 0.78),
+    0 4px 12px rgba(0, 0, 0, 0.35),
+    inset 0 0 28px rgba(139, 108, 66, 0.16);
+}
+
+.newsprint-sheet-left {
+  box-shadow:
+    inset -22px 0 32px -18px rgba(42, 30, 16, 0.32),
+    inset 0 0 24px rgba(139, 108, 66, 0.14);
+}
+
+.newsprint-sheet-right {
+  box-shadow:
+    inset 22px 0 32px -18px rgba(42, 30, 16, 0.32),
+    inset 0 0 24px rgba(139, 108, 66, 0.14);
+}
+
+.newsprint-spine-crease {
+  background: linear-gradient(
+    90deg,
+    rgba(30, 22, 12, 0.28) 0%,
+    rgba(255, 252, 240, 0.45) 45%,
+    rgba(38, 28, 16, 0.38) 52%,
+    rgba(255, 248, 232, 0.28) 65%,
+    transparent 100%
+  );
+}
+
+.font-newspaper-masthead {
+  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+  letter-spacing: -0.02em;
+}
+
+.font-newspaper-blackletter {
+  font-family: 'UnifrakturMaguntia', 'Playfair Display', Georgia, serif;
+}
+
+.font-newspaper-serif {
+  font-family: 'Libre Baskerville', Georgia, 'Times New Roman', serif;
+}
+
+.font-newspaper-headline {
+  font-family: 'Playfair Display', Georgia, 'Times New Roman', serif;
+}
+
+[dir='rtl'] .font-newspaper-masthead,
+[dir='rtl'] .font-newspaper-headline,
+[dir='rtl'] .font-newspaper-serif {
+  font-family: 'Amiri', 'Noto Naskh Arabic', 'Segoe UI', Tahoma, serif;
+  letter-spacing: 0 !important;
+}
+
+.newspaper-dropcap::first-letter {
+  float: left;
+  font-family: 'Playfair Display', Georgia, serif;
+  font-weight: 900;
+  font-size: 2.85rem;
+  line-height: 0.82;
+  padding: 0.18rem 0.42rem 0.08rem 0.25rem;
+  margin-right: 0.4rem;
+  margin-top: 0.1rem;
+  color: #181613;
+  border: 1.5px solid #2b2722;
+  background: rgba(182, 152, 102, 0.14);
+}
+
+[dir='rtl'] .newspaper-dropcap::first-letter {
+  float: none;
+  font-family: inherit;
+  font-weight: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+}
+
+.newspaper-engraving {
+  filter: grayscale(100%) contrast(1.08) sepia(12%);
+  mix-blend-mode: multiply;
+}
+
+.newspaper-photo {
+  filter: saturate(0.76) contrast(1.06) sepia(14%);
+}
+
+.newspaper-ink-rule-double {
+  border-top: 3px solid #1b1916;
+  border-bottom: 1px solid #1b1916;
+  padding-top: 2px;
+}
+
+/* 3D Page-Flip Perspective (60fps GPU-composited) */
+.newspaper-perspective {
+  perspective: 2400px;
+}
+
+@keyframes flipForwardLeaf {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 0.98;
+  }
+  46% {
+    transform: rotateY(-92deg);
+    opacity: 0.94;
+  }
+  100% {
+    transform: rotateY(-180deg);
+    opacity: 0;
+  }
+}
+
+@keyframes flipBackwardLeaf {
+  0% {
+    transform: rotateY(0deg);
+    opacity: 0.98;
+  }
+  46% {
+    transform: rotateY(92deg);
+    opacity: 0.94;
+  }
+  100% {
+    transform: rotateY(180deg);
+    opacity: 0;
+  }
+}
+
+.page-flip-leaf-next {
+  transform-origin: left center;
+  transform-style: preserve-3d;
+  animation: flipForwardLeaf 680ms cubic-bezier(0.24, 0.86, 0.34, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.page-flip-leaf-prev {
+  transform-origin: right center;
+  transform-style: preserve-3d;
+  animation: flipBackwardLeaf 680ms cubic-bezier(0.24, 0.86, 0.34, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.paper-corner-curl-right {
+  background: linear-gradient(
+    225deg,
+    rgba(22, 16, 10, 0.34) 0%,
+    #e5d8b8 38%,
+    #fbf6e9 52%,
+    transparent 55%
+  );
+  transition: width 180ms ease, height 180ms ease;
+}
+
+.paper-corner-curl-left {
+  background: linear-gradient(
+    135deg,
+    rgba(22, 16, 10, 0.34) 0%,
+    #e5d8b8 38%,
+    #fbf6e9 52%,
+    transparent 55%
+  );
+  transition: width 180ms ease, height 180ms ease;
+}

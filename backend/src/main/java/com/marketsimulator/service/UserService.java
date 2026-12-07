@@ -1,5 +1,4 @@
 package com.marketsimulator.service;
-
 import com.marketsimulator.domain.User;
 import com.marketsimulator.dto.UserResponse;
 import com.marketsimulator.exception.ResourceNotFoundException;
@@ -23,7 +22,10 @@ public class UserService {
         return UserResponse.builder()
                 .id(user.getId())
                 .email(user.getEmail())
+                .pseudo(user.getPseudo())
                 .role(user.getRole())
+                .emailVerified(user.getEmailVerified() != null ? user.getEmailVerified() : Boolean.TRUE)
+                .authProvider(user.getAuthProvider() != null ? user.getAuthProvider() : "LOCAL")
                 .build();
     }
 }

@@ -8,6 +8,7 @@ import com.marketsimulator.repository.*;
 import com.marketsimulator.service.market.MarketDataIngestionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Lazy;
 import org.springframework.data.domain.PageRequest;
@@ -18,9 +19,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -41,6 +44,15 @@ public class StrategyEngineService {
 
     @Lazy private final OrderService orderService;
     @Lazy private final PortfolioService portfolioService;
+
+    @Autowired(required = false)
+    private PortfolioStrategyAdvisorService portfolioAdvisorService;
+
+    @Autowired(required = false)
+    private FinnhubCandleService finnhubCandleService;
+
+    private static final long HOLD_DEDUP_WINDOW_SECONDS = 15 * 60L; // 15 min anti-spam window for identical HOLD
+    private static final double HOLD_DEDUP_PRICE_MOVE_PCT = 1.0;    // Emit fresh HOLD early only if price moved >= 1%
 
     // =========================================================================
     // 1. Cycle d'évaluation périodique des stratégies actives (Ticker Engine)
@@ -66,18 +78,42 @@ public class StrategyEngineService {
     }
 
     public void evaluateStrategy(Strategy strategy) {
-        List<String> symbols = parseJsonList(strategy.getSymbolsJson());
+        evaluateStrategy(strategy, false);
+    }
+
+    public void evaluateStrategy(Strategy strategy, boolean forceEmit) {
+        Map<String, Object> params = parseJsonMap(strategy.getParamsJson());
+        Map<String, Object> riskRules = parseJsonMap(strategy.getRiskRulesJson());
+
+        List<String> symbols = resolveTargetSymbols(strategy, params);
         if (symbols.isEmpty()) {
             return;
         }
 
-        Map<String, Object> params = parseJsonMap(strategy.getParamsJson());
-        Map<String, Object> riskRules = parseJsonMap(strategy.getRiskRulesJson());
+        // Pre-fetch live portfolio snapshot once per strategy cycle when owner is present
+        PortfolioSummaryDto portfolioSummary = null;
+        Map<String, PositionDto> positionBySymbol = new HashMap<>();
+        if (strategy.getOwnerUser() != null && portfolioService != null) {
+            try {
+                Long ownerId = strategy.getOwnerUser().getId();
+                Long sId = strategy.getSessionId() != null ? strategy.getSessionId() : 0L;
+                portfolioSummary = portfolioService.getSummary(ownerId, sId);
+                for (PositionDto p : portfolioService.listPositions(ownerId, sId)) {
+                    if (p.getSymbol() != null && p.getQuantity() != null && p.getQuantity().compareTo(BigDecimal.ZERO) > 0) {
+                        positionBySymbol.put(p.getSymbol().trim().toUpperCase(Locale.ROOT), p);
+                    }
+                }
+            } catch (Exception ex) {
+                log.debug("[STRATEGY] Impossible de lire le portefeuille pour strat {}: {}", strategy.getId(), ex.getMessage());
+            }
+        }
 
         for (String rawSymbol : symbols) {
-            String symbol = rawSymbol.trim().toUpperCase();
+            String symbol = rawSymbol.trim().toUpperCase(Locale.ROOT);
+            if ("PORTFOLIO".equals(symbol)) continue;
             try {
-                processSymbolForStrategy(strategy, symbol, params, riskRules);
+                processSymbolForStrategy(strategy, symbol, params, riskRules,
+                        positionBySymbol.get(symbol), portfolioSummary, forceEmit);
             } catch (Exception ex) {
                 log.warn("[STRATEGY] Échec évaluation symbole {} sur stratégie {}: {}",
                         symbol, strategy.getId(), ex.getMessage());
@@ -86,11 +122,58 @@ public class StrategyEngineService {
     }
 
     private void processSymbolForStrategy(Strategy strategy, String symbol,
-                                         Map<String, Object> params, Map<String, Object> riskRules) {
+                                         Map<String, Object> params, Map<String, Object> riskRules,
+                                         PositionDto heldPosition, PortfolioSummaryDto portfolioSummary,
+                                         boolean forceEmit) {
         String resolution = strategy.getResolution() != null ? strategy.getResolution() : "1";
         Instant now = Instant.now();
+
+        // Dedicated solid institutional quant strategies (work across stocks, Gold/GLD, crypto, FX, bonds)
+        if (isSuiteStrategyType(strategy.getStrategyType()) && portfolioAdvisorService != null) {
+            PortfolioStrategyAdviceDto.StrategyPolicyParams policy = buildPolicyParams(params, riskRules);
+            BigDecimal equity = portfolioSummary != null && portfolioSummary.getEquity() != null
+                    ? portfolioSummary.getEquity() : BigDecimal.valueOf(100_000);
+            BigDecimal cash = portfolioSummary != null && portfolioSummary.getCash() != null
+                    ? portfolioSummary.getCash() : BigDecimal.valueOf(50_000);
+
+            PortfolioStrategyAdviceDto.PositionAdviceDto advice = portfolioAdvisorService.evaluateQuantStrategyForLiveSymbol(
+                    strategy.getStrategyType(), symbol, heldPosition, equity, cash, policy, now);
+            BigDecimal currentPrice = advice.getCurrentPrice();
+            SignalEvaluation eval = new SignalEvaluation(
+                    advice.getSignal(),
+                    portfolioAdvisorService.toSignalExplanationMap(advice),
+                    advice.getSuggestedQuantity()
+            );
+
+            StrategySignal lastSignal = strategySignalRepository
+                    .findTopByStrategyAndSymbolOrderByTsDesc(strategy, symbol)
+                    .orElse(null);
+            if (shouldSkipRedundantHold(lastSignal, eval, currentPrice, now, forceEmit)) {
+                return;
+            }
+
+            persistAndBroadcastSignal(strategy, symbol, eval, currentPrice, now);
+            if (Boolean.TRUE.equals(strategy.getAutoTrade()) && eval.signal != SignalType.HOLD) {
+                executeAutoTrade(strategy, symbol, eval.signal, currentPrice, now, riskRules, eval.suggestedQuantity);
+            }
+            return;
+        }
+
         List<MarketCandle> candles = candleRepository.findBySymbolAndResolutionOrderByTsDesc(
                 symbol, resolution, PageRequest.of(0, 60));
+
+        // Hydrate multi-asset candles (e.g. GLD Gold, EUR/USD, crypto) automatically if DB is empty
+        if (candles.size() < 2 && finnhubCandleService != null) {
+            try {
+                List<MarketCandle> hydrated = finnhubCandleService.ensureCandles(
+                        symbol, "D", now.minus(120, ChronoUnit.DAYS), now, false);
+                if (hydrated != null && hydrated.size() >= 2) {
+                    List<MarketCandle> desc = new ArrayList<>(hydrated);
+                    Collections.reverse(desc);
+                    candles = desc;
+                }
+            } catch (Exception ignored) {}
+        }
 
         BigDecimal currentPrice;
         MarketQuoteDto quote = marketDataIngestionService.getLatestQuote(symbol);
@@ -123,7 +206,66 @@ public class StrategyEngineService {
                 eval = new SignalEvaluation(SignalType.HOLD, Map.of("reason", "Stratégie non reconnue"));
         }
 
-        // Persistance du signal émis
+        // Enrich explanation with real held position context if user holds this asset
+        if (heldPosition != null && heldPosition.getQuantity() != null && heldPosition.getQuantity().compareTo(BigDecimal.ZERO) > 0) {
+            Map<String, Object> enriched = new LinkedHashMap<>(eval.explanation);
+            Map<String, Object> posInfo = new LinkedHashMap<>();
+            posInfo.put("quantityHeld", heldPosition.getQuantity());
+            posInfo.put("avgCost", heldPosition.getAvgPrice());
+            posInfo.put("unrealizedPnl", heldPosition.getUnrealizedPnl());
+            posInfo.put("unrealizedPnlPct", heldPosition.getUnrealizedPnlPercent());
+            enriched.put("positionContext", posInfo);
+            eval = new SignalEvaluation(eval.signal, enriched, eval.suggestedQuantity);
+        }
+
+        // Anti-spam deduplication: never flood DB/UI with identical HOLD every 15 seconds
+        StrategySignal lastSignal = strategySignalRepository
+                .findTopByStrategyAndSymbolOrderByTsDesc(strategy, symbol)
+                .orElse(null);
+        if (shouldSkipRedundantHold(lastSignal, eval, currentPrice, now, forceEmit)) {
+            return;
+        }
+
+        persistAndBroadcastSignal(strategy, symbol, eval, currentPrice, now);
+
+        // Exécution automatique paper trading si activée
+        if (Boolean.TRUE.equals(strategy.getAutoTrade()) && eval.signal != SignalType.HOLD) {
+            executeAutoTrade(strategy, symbol, eval.signal, currentPrice, now, riskRules, eval.suggestedQuantity);
+        }
+    }
+
+    boolean shouldSkipRedundantHold(StrategySignal last, SignalEvaluation eval,
+                                    BigDecimal currentPrice, Instant now, boolean forceEmit) {
+        if (forceEmit || last == null) return false;
+        if (eval.signal != SignalType.HOLD || last.getSignal() != SignalType.HOLD) return false;
+        if (last.getTs() == null) return false;
+
+        // Emit if actionCode changed (e.g. HOLD -> different sub-reason)
+        Map<String, Object> lastExpl = parseJsonMap(last.getExplanationJson());
+        String prevAction = Objects.toString(lastExpl.get("actionCode"), "");
+        String nextAction = Objects.toString(eval.explanation.get("actionCode"), "");
+        if (!prevAction.equals(nextAction)) {
+            return false;
+        }
+
+        long elapsedSec = Math.abs(Duration.between(last.getTs(), now).getSeconds());
+        if (elapsedSec >= HOLD_DEDUP_WINDOW_SECONDS) {
+            return false;
+        }
+
+        if (last.getPrice() != null && last.getPrice().compareTo(BigDecimal.ZERO) > 0 && currentPrice != null) {
+            double movePct = currentPrice.subtract(last.getPrice()).abs()
+                    .divide(last.getPrice(), 6, RoundingMode.HALF_UP)
+                    .doubleValue() * 100.0;
+            if (movePct >= HOLD_DEDUP_PRICE_MOVE_PCT) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private StrategySignal persistAndBroadcastSignal(Strategy strategy, String symbol,
+                                                     SignalEvaluation eval, BigDecimal currentPrice, Instant now) {
         String explanationJson = "{}";
         try {
             explanationJson = objectMapper.writeValueAsString(eval.explanation);
@@ -141,14 +283,8 @@ public class StrategyEngineService {
                 .build();
 
         signalEntity = strategySignalRepository.save(signalEntity);
-
-        // Broadcast STOMP vers l'UI
         broadcastSignal(strategy.getId(), toSignalDto(signalEntity));
-
-        // Exécution automatique paper trading si activée
-        if (Boolean.TRUE.equals(strategy.getAutoTrade()) && eval.signal != SignalType.HOLD) {
-            executeAutoTrade(strategy, symbol, eval.signal, currentPrice, now, riskRules);
-        }
+        return signalEntity;
     }
 
     // =========================================================================
@@ -179,7 +315,12 @@ public class StrategyEngineService {
 
         SignalType signal = SignalType.HOLD;
         String direction = "NONE";
-        String ruleApplied = "Aucun croisement détecté";
+        double spreadPct = currentSlow.compareTo(BigDecimal.ZERO) > 0
+                ? currentFast.subtract(currentSlow).divide(currentSlow, 6, RoundingMode.HALF_UP).doubleValue() * 100.0
+                : 0.0;
+        String ruleApplied = spreadPct >= 0
+                ? String.format(Locale.US, "Tendance haussière en cours : SMA(%d) > SMA(%d) (+%.2f%%) — conserver tant qu'aucun croisement baissier n'intervient", fast, slow, spreadPct)
+                : String.format(Locale.US, "Tendance baissière en cours : SMA(%d) < SMA(%d) (%.2f%%) — attendre un croisement haussier avant d'acheter", fast, slow, spreadPct);
 
         // Croisement Haussier (Golden Cross)
         if (prevFast.compareTo(prevSlow) <= 0 && currentFast.compareTo(currentSlow) > 0) {
@@ -338,7 +479,8 @@ public class StrategyEngineService {
     // =========================================================================
 
     private void executeAutoTrade(Strategy strategy, String symbol, SignalType signal,
-                                  BigDecimal price, Instant ts, Map<String, Object> riskRules) {
+                                  BigDecimal price, Instant ts, Map<String, Object> riskRules,
+                                  BigDecimal recommendedQty) {
         try {
             User owner = strategy.getOwnerUser();
             Long sessionId = strategy.getSessionId();
@@ -359,22 +501,35 @@ public class StrategyEngineService {
                 }
             }
 
-            // Calcul du dimensionnement (Position Sizing)
-            BigDecimal targetNotional = strategy.getSizingValue();
-            if (strategy.getPositionSizing() == PositionSizingType.PCT_EQUITY) {
-                BigDecimal pct = strategy.getSizingValue().divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
-                targetNotional = equity.multiply(pct);
+            // Calcul du dimensionnement (Position Sizing ou quantité calculée par PortfolioAdvisor)
+            BigDecimal quantity;
+            if (recommendedQty != null && recommendedQty.compareTo(BigDecimal.ZERO) > 0) {
+                quantity = recommendedQty;
+            } else {
+                BigDecimal targetNotional = strategy.getSizingValue();
+                if (strategy.getPositionSizing() == PositionSizingType.PCT_EQUITY) {
+                    BigDecimal pct = strategy.getSizingValue().divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
+                    targetNotional = equity.multiply(pct);
+                }
+                if (signal == SignalType.BUY) {
+                    if (currentExposure.add(targetNotional).compareTo(maxAllowedExposure) > 0) {
+                        log.info("[RISK CONTROL] Ordre BUY refusé pour {} sur stratégie {} : dépassement de l'exposition max ({} > {})",
+                                symbol, strategy.getId(), currentExposure.add(targetNotional), maxAllowedExposure);
+                        return;
+                    }
+                }
+                quantity = targetNotional.divide(price, 4, RoundingMode.HALF_DOWN);
             }
 
             if (signal == SignalType.BUY) {
-                if (currentExposure.add(targetNotional).compareTo(maxAllowedExposure) > 0) {
-                    log.info("[RISK CONTROL] Ordre BUY refusé pour {} sur stratégie {} : dépassement de l'exposition max ({} > {})",
-                            symbol, strategy.getId(), currentExposure.add(targetNotional), maxAllowedExposure);
+                BigDecimal plannedNotional = quantity.multiply(price);
+                if (currentExposure.add(plannedNotional).compareTo(maxAllowedExposure) > 0) {
+                    log.info("[RISK CONTROL] Ordre BUY refusé pour {} sur stratégie {} : dépassement de l'exposition max",
+                            symbol, strategy.getId());
                     return;
                 }
             }
 
-            BigDecimal quantity = targetNotional.divide(price, 4, RoundingMode.HALF_DOWN);
             if (quantity.compareTo(BigDecimal.ZERO) <= 0) {
                 log.info("[STRATEGY] Quantité calculée <= 0 pour {}, ordre ignoré", symbol);
                 return;
@@ -433,12 +588,26 @@ public class StrategyEngineService {
     public StrategyDto createStrategy(User user, CreateStrategyRequest req) {
         validateStrategyRequest(req);
 
+        boolean syncPortfolio = Boolean.TRUE.equals(req.getSyncWithPortfolio())
+                || (isSuiteStrategyType(req.getStrategyType())
+                && (req.getSyncWithPortfolio() == null || Boolean.TRUE.equals(req.getSyncWithPortfolio())));
+
+        List<String> resolvedSymbols = (req.getSymbols() != null && !req.getSymbols().isEmpty())
+                ? req.getSymbols()
+                : resolveLivePortfolioSymbols(user.getId(), req.getSessionId() != null ? req.getSessionId() : 0L);
+        if (resolvedSymbols.isEmpty()) {
+            resolvedSymbols = List.of("PORTFOLIO");
+        }
+
+        Map<String, Object> effectiveParams = new LinkedHashMap<>(req.getParams() != null ? req.getParams() : Collections.emptyMap());
+        effectiveParams.put("syncWithPortfolio", syncPortfolio);
+
         String symbolsJson = "[]";
         String paramsJson = "{}";
         String riskRulesJson = "{}";
         try {
-            symbolsJson = objectMapper.writeValueAsString(req.getSymbols());
-            paramsJson = objectMapper.writeValueAsString(req.getParams());
+            symbolsJson = objectMapper.writeValueAsString(resolvedSymbols);
+            paramsJson = objectMapper.writeValueAsString(effectiveParams);
             if (req.getRiskRules() != null) {
                 riskRulesJson = objectMapper.writeValueAsString(req.getRiskRules());
             }
@@ -446,12 +615,13 @@ public class StrategyEngineService {
             throw new IllegalArgumentException("Erreur de format JSON dans les paramètres");
         }
 
+        String defaultRes = isSuiteStrategyType(req.getStrategyType()) ? "D" : "1";
         Strategy strategy = Strategy.builder()
                 .ownerUser(user)
                 .name(req.getName().trim())
                 .strategyType(req.getStrategyType())
                 .symbolsJson(symbolsJson)
-                .resolution(req.getResolution() != null ? req.getResolution() : "1")
+                .resolution(req.getResolution() != null ? req.getResolution() : defaultRes)
                 .paramsJson(paramsJson)
                 .mode(req.getMode() != null ? req.getMode() : StrategyMode.LIVE)
                 .sessionId(req.getSessionId() != null ? req.getSessionId() : 0L)
@@ -463,8 +633,162 @@ public class StrategyEngineService {
                 .build();
 
         strategy = strategyRepository.save(strategy);
-        log.info("[STRATEGY] Stratégie créée id={} name='{}' par {}", strategy.getId(), strategy.getName(), user.getEmail());
+        log.info("[STRATEGY] Stratégie créée id={} name='{}' syncPortfolio={} par {}",
+                strategy.getId(), strategy.getName(), syncPortfolio, user.getEmail());
         return toDto(strategy);
+    }
+
+    @Transactional
+    public PortfolioStrategyAdviceDto analyzeUserPortfolio(
+            User user,
+            Long sessionId,
+            Double maxPositionWeightPct,
+            Double stopLossPct,
+            Double takeProfitPct,
+            Double minCashReservePct,
+            String strategyType
+    ) {
+        if (portfolioAdvisorService == null) {
+            throw new IllegalStateException("PortfolioStrategyAdvisorService indisponible");
+        }
+        return portfolioAdvisorService.analyzeUserPortfolio(
+                user.getId(), sessionId, maxPositionWeightPct, stopLossPct, takeProfitPct, minCashReservePct, strategyType);
+    }
+
+    @Transactional
+    public StrategyDto syncOrCreatePortfolioStrategy(
+            User user,
+            Long sessionId,
+            Double maxPositionWeightPct,
+            Double stopLossPct,
+            Double takeProfitPct,
+            Boolean autoTrade,
+            String requestedStrategyType
+    ) {
+        long sId = sessionId != null ? sessionId : 0L;
+        double maxW = maxPositionWeightPct != null ? maxPositionWeightPct : 30.0;
+        double sl = stopLossPct != null ? stopLossPct : 6.0;
+        double tp = takeProfitPct != null ? takeProfitPct : 12.0;
+
+        // Resolve strategy type: explicit choice OR automatically pick the #1 Recommended Strategy!
+        StrategyType chosenType = StrategyType.PORTFOLIO_ADVISOR;
+        String agentName = "Conseiller Portefeuille Multi-Facteurs";
+        if (requestedStrategyType != null && !requestedStrategyType.isBlank()
+                && !"AUTO".equalsIgnoreCase(requestedStrategyType) && !"RECOMMENDED".equalsIgnoreCase(requestedStrategyType)) {
+            try {
+                StrategyType parsed = StrategyType.valueOf(requestedStrategyType.trim().toUpperCase(Locale.ROOT));
+                if (isSuiteStrategyType(parsed)) {
+                    chosenType = parsed;
+                }
+            } catch (Exception ignored) {}
+        } else if (portfolioAdvisorService != null) {
+            try {
+                PortfolioStrategyAdviceDto audit = portfolioAdvisorService.analyzeUserPortfolio(
+                        user.getId(), sId, maxW, sl, tp, 10.0, null);
+                if (audit.getRecommendedStrategy() != null && audit.getRecommendedStrategy().getStrategyCode() != null) {
+                    chosenType = StrategyType.valueOf(audit.getRecommendedStrategy().getStrategyCode());
+                }
+            } catch (Exception ignored) {}
+        }
+
+        agentName = switch (chosenType) {
+            case TREND_MACD_ADX -> "Agent Portefeuille · Trend Following (MACD/ADX)";
+            case BOLLINGER_MEAN_REVERSION -> "Agent Portefeuille · Retour à la Moyenne (Bollinger)";
+            case DONCHIAN_TURTLE_BREAKOUT -> "Agent Portefeuille · Cassure Donchian Turtles";
+            case DUAL_MOMENTUM_QUALITY -> "Agent Portefeuille · Dual Momentum (Antonacci)";
+            default -> "Agent Portefeuille · Multi-Facteurs 5 Piliers";
+        };
+
+        List<String> heldSymbols = resolveLivePortfolioSymbols(user.getId(), sId);
+        List<String> storedSymbols = heldSymbols.isEmpty() ? List.of("PORTFOLIO") : heldSymbols;
+
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("syncWithPortfolio", true);
+        params.put("maxPositionWeightPct", maxW);
+        params.put("stopLossPct", sl);
+        params.put("takeProfitPct", tp);
+        params.put("minCashReservePct", 10.0);
+
+        Map<String, Object> riskRules = new LinkedHashMap<>();
+        riskRules.put("maxExposurePct", Math.min(1.0, maxW / 100.0));
+
+        final StrategyType targetType = chosenType;
+        Optional<Strategy> existingOpt = strategyRepository.findByOwnerUserOrderByCreatedAtDesc(user).stream()
+                .filter(s -> s.getStrategyType() == targetType && Objects.equals(s.getSessionId(), sId))
+                .findFirst();
+
+        Strategy strat;
+        try {
+            if (existingOpt.isPresent()) {
+                strat = existingOpt.get();
+                strat.setName(agentName);
+                strat.setSymbolsJson(objectMapper.writeValueAsString(storedSymbols));
+                strat.setParamsJson(objectMapper.writeValueAsString(params));
+                strat.setRiskRulesJson(objectMapper.writeValueAsString(riskRules));
+                if (autoTrade != null) strat.setAutoTrade(autoTrade);
+                strat.setStatus(StrategyStatus.RUNNING);
+                strat = strategyRepository.save(strat);
+            } else {
+                strat = Strategy.builder()
+                        .ownerUser(user)
+                        .name(agentName)
+                        .strategyType(targetType)
+                        .symbolsJson(objectMapper.writeValueAsString(storedSymbols))
+                        .resolution("D")
+                        .paramsJson(objectMapper.writeValueAsString(params))
+                        .mode(StrategyMode.LIVE)
+                        .sessionId(sId)
+                        .autoTrade(Boolean.TRUE.equals(autoTrade))
+                        .positionSizing(PositionSizingType.PCT_EQUITY)
+                        .sizingValue(BigDecimal.valueOf(10))
+                        .riskRulesJson(objectMapper.writeValueAsString(riskRules))
+                        .status(StrategyStatus.RUNNING)
+                        .build();
+                strat = strategyRepository.save(strat);
+            }
+        } catch (Exception ex) {
+            throw new IllegalArgumentException("Impossible de synchroniser la stratégie portefeuille: " + ex.getMessage());
+        }
+
+        // Immediate fresh evaluation across all currently held portfolio assets
+        evaluateStrategy(strat, true);
+        return toDto(strat);
+    }
+
+    @Transactional
+    public List<StrategySignalDto> evaluateStrategyNow(User user, Long id) {
+        Strategy strat = strategyRepository.findByIdAndOwnerUser(id, user)
+                .orElseThrow(() -> new IllegalArgumentException("Stratégie introuvable id=" + id));
+        evaluateStrategy(strat, true);
+        return getSignals(user, id, 100);
+    }
+
+    @Transactional
+    public Map<String, Object> purgeRedundantHoldSignals(User user, Long id) {
+        Strategy strat = strategyRepository.findByIdAndOwnerUser(id, user)
+                .orElseThrow(() -> new IllegalArgumentException("Stratégie introuvable id=" + id));
+        List<StrategySignal> allAsc = strategySignalRepository.findByStrategyOrderByTsAsc(strat);
+        Map<String, StrategySignal> lastKeptBySymbol = new HashMap<>();
+        List<StrategySignal> toDelete = new ArrayList<>();
+
+        for (StrategySignal sig : allAsc) {
+            String sym = sig.getSymbol();
+            StrategySignal prev = lastKeptBySymbol.get(sym);
+            if (prev != null && prev.getSignal() == SignalType.HOLD && sig.getSignal() == SignalType.HOLD) {
+                // Keep the newer HOLD and mark the older consecutive HOLD for deletion
+                toDelete.add(prev);
+            }
+            lastKeptBySymbol.put(sym, sig);
+        }
+
+        if (!toDelete.isEmpty()) {
+            strategySignalRepository.deleteAll(toDelete);
+        }
+        return Map.of(
+                "strategyId", id,
+                "deletedCount", toDelete.size(),
+                "remainingCount", Math.max(0, allAsc.size() - toDelete.size())
+        );
     }
 
     @Transactional(readOnly = true)
@@ -496,8 +820,11 @@ public class StrategyEngineService {
             if (req.getSymbols() != null && !req.getSymbols().isEmpty()) {
                 strat.setSymbolsJson(objectMapper.writeValueAsString(req.getSymbols()));
             }
-            if (req.getParams() != null) {
-                strat.setParamsJson(objectMapper.writeValueAsString(req.getParams()));
+            if (req.getParams() != null || req.getSyncWithPortfolio() != null) {
+                Map<String, Object> mergedParams = new LinkedHashMap<>(parseJsonMap(strat.getParamsJson()));
+                if (req.getParams() != null) mergedParams.putAll(req.getParams());
+                if (req.getSyncWithPortfolio() != null) mergedParams.put("syncWithPortfolio", req.getSyncWithPortfolio());
+                strat.setParamsJson(objectMapper.writeValueAsString(mergedParams));
             }
             if (req.getRiskRules() != null) {
                 strat.setRiskRulesJson(objectMapper.writeValueAsString(req.getRiskRules()));
@@ -603,8 +930,10 @@ public class StrategyEngineService {
     // =========================================================================
 
     private void validateStrategyRequest(CreateStrategyRequest req) {
-        if (req.getSymbols() == null || req.getSymbols().isEmpty()) {
-            throw new IllegalArgumentException("La stratégie doit contenir au moins un symbole");
+        boolean syncPortfolio = Boolean.TRUE.equals(req.getSyncWithPortfolio())
+                || isSuiteStrategyType(req.getStrategyType());
+        if (!syncPortfolio && (req.getSymbols() == null || req.getSymbols().isEmpty())) {
+            throw new IllegalArgumentException("La stratégie doit contenir au moins un symbole ou être synchronisée avec votre portefeuille");
         }
         if (req.getStrategyType() == StrategyType.SMA_CROSS || req.getStrategyType() == StrategyType.SMA_SENTIMENT) {
             int fast = getIntParam(req.getParams(), "fast", 10);
@@ -620,6 +949,61 @@ public class StrategyEngineService {
                 throw new IllegalArgumentException("Pour RSI, le seuil oversold (" + oversold + ") doit être inférieur à overbought (" + overbought + ")");
             }
         }
+    }
+
+    private boolean isSuiteStrategyType(StrategyType type) {
+        return type == StrategyType.PORTFOLIO_ADVISOR
+                || type == StrategyType.TREND_MACD_ADX
+                || type == StrategyType.BOLLINGER_MEAN_REVERSION
+                || type == StrategyType.DONCHIAN_TURTLE_BREAKOUT
+                || type == StrategyType.DUAL_MOMENTUM_QUALITY;
+    }
+
+    private boolean isSyncWithPortfolio(Strategy strategy, Map<String, Object> params) {
+        if (params != null && params.containsKey("syncWithPortfolio")) {
+            return Boolean.parseBoolean(String.valueOf(params.get("syncWithPortfolio")));
+        }
+        return isSuiteStrategyType(strategy.getStrategyType());
+    }
+
+    private List<String> resolveTargetSymbols(Strategy strategy, Map<String, Object> params) {
+        if (isSyncWithPortfolio(strategy, params) && strategy.getOwnerUser() != null && portfolioService != null) {
+            List<String> held = resolveLivePortfolioSymbols(
+                    strategy.getOwnerUser().getId(),
+                    strategy.getSessionId() != null ? strategy.getSessionId() : 0L);
+            if (!held.isEmpty()) {
+                return held;
+            }
+        }
+        return parseJsonList(strategy.getSymbolsJson()).stream()
+                .filter(s -> s != null && !s.isBlank() && !"PORTFOLIO".equalsIgnoreCase(s.trim()))
+                .collect(Collectors.toList());
+    }
+
+    private List<String> resolveLivePortfolioSymbols(Long userId, Long sessionId) {
+        if (portfolioService == null || userId == null) return Collections.emptyList();
+        try {
+            return portfolioService.listPositions(userId, sessionId != null ? sessionId : 0L).stream()
+                    .filter(p -> p.getQuantity() != null && p.getQuantity().compareTo(BigDecimal.ZERO) > 0 && p.getSymbol() != null)
+                    .map(p -> p.getSymbol().trim().toUpperCase(Locale.ROOT))
+                    .distinct()
+                    .collect(Collectors.toList());
+        } catch (Exception ex) {
+            return Collections.emptyList();
+        }
+    }
+
+    private PortfolioStrategyAdviceDto.StrategyPolicyParams buildPolicyParams(
+            Map<String, Object> params, Map<String, Object> riskRules) {
+        double defaultMaxW = riskRules != null && riskRules.containsKey("maxExposurePct")
+                ? getDoubleParam(riskRules, "maxExposurePct", 0.30) * 100.0
+                : 30.0;
+        return PortfolioStrategyAdviceDto.StrategyPolicyParams.builder()
+                .maxPositionWeightPct(getDoubleParam(params, "maxPositionWeightPct", defaultMaxW))
+                .stopLossPct(getDoubleParam(params, "stopLossPct", 6.0))
+                .takeProfitPct(getDoubleParam(params, "takeProfitPct", 12.0))
+                .minCashReservePct(getDoubleParam(params, "minCashReservePct", 10.0))
+                .build();
     }
 
     private void broadcastSignal(Long strategyId, StrategySignalDto signalDto) {
@@ -640,21 +1024,28 @@ public class StrategyEngineService {
 
     private StrategyDto toDto(Strategy s) {
         StrategySignalDto latestSignalDto = null;
-        Optional<StrategySignal> latest = strategySignalRepository.findTopByStrategyAndSymbolOrderByTsDesc(s, null);
-        if (latest.isEmpty()) {
-            List<StrategySignal> list = strategySignalRepository.findByStrategyOrderByTsDesc(s, PageRequest.of(0, 1));
-            if (!list.isEmpty()) latestSignalDto = toSignalDto(list.get(0));
-        } else {
-            latestSignalDto = toSignalDto(latest.get());
+        List<StrategySignal> list = strategySignalRepository.findByStrategyOrderByTsDesc(s, PageRequest.of(0, 1));
+        if (list != null && !list.isEmpty()) {
+            latestSignalDto = toSignalDto(list.get(0));
+        }
+
+        Map<String, Object> params = parseJsonMap(s.getParamsJson());
+        boolean syncPortfolio = isSyncWithPortfolio(s, params);
+        List<String> symbols = resolveTargetSymbols(s, params);
+        if (symbols.isEmpty()) {
+            symbols = parseJsonList(s.getSymbolsJson()).stream()
+                    .filter(sym -> !"PORTFOLIO".equalsIgnoreCase(sym))
+                    .collect(Collectors.toList());
         }
 
         return StrategyDto.builder()
                 .id(s.getId())
                 .name(s.getName())
                 .strategyType(s.getStrategyType())
-                .symbols(parseJsonList(s.getSymbolsJson()))
+                .symbols(symbols)
+                .syncWithPortfolio(syncPortfolio)
                 .resolution(s.getResolution())
-                .params(parseJsonMap(s.getParamsJson()))
+                .params(params)
                 .mode(s.getMode())
                 .sessionId(s.getSessionId())
                 .autoTrade(s.getAutoTrade())
@@ -732,13 +1123,19 @@ public class StrategyEngineService {
         }
     }
 
-    private static class SignalEvaluation {
+    static class SignalEvaluation {
         final SignalType signal;
         final Map<String, Object> explanation;
+        final BigDecimal suggestedQuantity;
 
         SignalEvaluation(SignalType signal, Map<String, Object> explanation) {
+            this(signal, explanation, null);
+        }
+
+        SignalEvaluation(SignalType signal, Map<String, Object> explanation, BigDecimal suggestedQuantity) {
             this.signal = signal;
             this.explanation = explanation;
+            this.suggestedQuantity = suggestedQuantity;
         }
     }
 }

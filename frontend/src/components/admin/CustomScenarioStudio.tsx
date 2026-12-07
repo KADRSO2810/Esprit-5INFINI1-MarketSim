@@ -224,9 +224,9 @@ export const CustomScenarioStudio: React.FC<CustomScenarioStudioProps> = ({
       const min = (s / (totalSteps - 1)) * duration;
       const { price: targetPrice, hint } = getInterpolatedPrice(min);
 
-      // Micro gap and intra-step noise
-      const gapNoise = (random() - 0.5) * volMult * 0.5;
-      const open = Math.max(0.5, Math.round(prevClose * (1 + gapNoise) * 100) / 100);
+      // Continuité stricte des chandeliers japonais : open = prevClose
+      // (toute baisse close < open devient un chandelier ROUGE, toute hausse un chandelier VERT)
+      const open = Math.max(0.5, Math.round(prevClose * 100) / 100);
 
       const closeNoise = (random() - 0.5) * volMult;
       const close = Math.max(0.5, Math.round(targetPrice * (1 + closeNoise) * 100) / 100);
@@ -438,10 +438,13 @@ export const CustomScenarioStudio: React.FC<CustomScenarioStudioProps> = ({
     if (!confirm('Voulez-vous vraiment supprimer ce challenge ?')) return;
     try {
       await deleteCustomChallenge(id);
-      toast.success('Défi Supprimé', 'Le challenge a été retiré.');
+      toast.success('Défi Supprimé', 'Le challenge a été retiré définitivement.');
       onChallengeCreated();
     } catch (err: any) {
-      toast.error('Erreur', err?.message || 'Impossible de supprimer.');
+      toast.error(
+        'Erreur de suppression',
+        err?.response?.data?.message || err?.message || 'Impossible de supprimer ce défi.'
+      );
     }
   };
 

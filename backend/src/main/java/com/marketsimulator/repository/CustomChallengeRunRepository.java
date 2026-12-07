@@ -12,4 +12,6 @@ public interface CustomChallengeRunRepository extends JpaRepository<CustomChalle
     List<CustomChallengeRun> findTop25ByChallengeIdOrderByScoreDesc(Long challengeId);
 
     List<CustomChallengeRun> findByUserIdOrderByCompletedAtDesc(Long userId);
+
+    void deleteByChallengeId(Long challengeId);
 }

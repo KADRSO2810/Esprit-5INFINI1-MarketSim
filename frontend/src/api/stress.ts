@@ -118,17 +118,49 @@ export interface StressRunDetail extends StressRun {
   }>;
 }
 
+export type XaiChangeSource =
+  | 'DIRECT_MACRO_SHOCK'
+  | 'EBA_TRANSMISSION'
+  | 'STRUCTURAL_UNCHANGED';
+
 export interface XaiContribution {
   feature: string;
+  labelFr?: string;
+  unit?: string;
+  baselineValue?: number;
   value: number;
+  featureDelta?: number;
+  sectorMean?: number;
+  baselineSectorMean?: number;
   contribution: number;
+  baselineContribution?: number;
+  deltaContribution?: number;
+  shockAttribution?: number;
+  changeSource?: XaiChangeSource;
+  changeReason?: string;
+}
+
+export interface XaiStressContext {
+  fragilityMultiplier: number;
+  nplFactor: number;
+  cet1Factor: number;
+  lcrFactor: number;
+  typeFactor: number;
+  macroStressImpulse: number;
+  isNonConventional?: boolean;
 }
 
 export interface LocalXaiExplanation {
   id: number;
   name?: string;
+  enrichmentVersion?: number;
   base_value: number;
   predicted_value: number;
+  baselinePrediction?: number;
+  stressedPrediction?: number;
+  deltaPrediction?: number;
+  summaryFr?: string;
+  stressContext?: XaiStressContext;
   contributions: XaiContribution[];
 }
 
@@ -179,6 +211,11 @@ export const stressApi = {
     return response.data;
   },
 
+  deleteModel: async (id: number): Promise<{ deleted: boolean; id: number; deletedRunsCount?: number }> => {
+    const response = await api.delete(`/api/stress/models/${id}`);
+    return response.data;
+  },
+
   // Scenarios
   getScenarios: async (): Promise<StressScenario[]> => {
     const response = await api.get<StressScenario[]>('/api/stress/scenarios');
@@ -190,6 +227,11 @@ export const stressApi = {
     return response.data;
   },
 
+  deleteScenario: async (id: number): Promise<{ deleted: boolean; id: number; deletedRunsCount?: number }> => {
+    const response = await api.delete(`/api/stress/scenarios/${id}`);
+    return response.data;
+  },
+
   // Stress Runs
   launchRun: async (req: LaunchStressRunRequest): Promise<StressRun> => {
     const response = await api.post<StressRun>('/api/stress/runs', req);
@@ -198,6 +240,11 @@ export const stressApi = {
 
   getRuns: async (): Promise<StressRun[]> => {
     const response = await api.get<StressRun[]>('/api/stress/runs');
+    return response.data;
+  },
+
+  deleteRun: async (id: number): Promise<{ deleted: boolean; id: number }> => {
+    const response = await api.delete(`/api/stress/runs/${id}`);
     return response.data;
   },
 

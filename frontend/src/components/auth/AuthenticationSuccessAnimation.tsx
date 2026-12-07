@@ -72,7 +72,7 @@ export const AuthenticationSuccessAnimation: React.FC<AuthenticationSuccessAnima
       >
         <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] font-mono font-semibold text-emerald-300 uppercase tracking-wider mb-1">
           <ShieldCheck className="w-3 h-3" />
-          JWT AUTH VERIFIED
+          SESSION VÉRIFIÉE
         </div>
         <h3 className="text-lg font-bold text-white tracking-tight">
           Authentication successful

@@ -39,7 +39,8 @@ public class CustomChallengeService {
         List<DuelPricePointDto> trajectory = request.getCustomTrajectory();
 
         if (trajectory != null && !trajectory.isEmpty()) {
-            // Trajectoire personnalisée (chandeliers dessinés par l'admin)
+            // Trajectoire personnalisée (chandeliers dessinés par l'admin) : normaliser la continuité OHLC (open = prevClose)
+            trajectory = normalizeCandlestickContinuity(trajectory, request.getInitialPrice());
             if (phases == null || phases.isEmpty()) {
                 phases = derivePhasesFromTrajectory(trajectory, request.getDurationMinutes());
             }
@@ -83,9 +84,6 @@ public class CustomChallengeService {
 
     public List<CustomChallengeDto> getActiveChallenges() {
         List<CustomChallenge> list = challengeRepository.findByStatusOrderByCreatedAtDesc("ACTIVE");
-        if (list.isEmpty()) {
-            return List.of(buildInitialDefaultChallenge());
-        }
         return list.stream().map(this::toDto).toList();
     }
 
@@ -99,7 +97,9 @@ public class CustomChallengeService {
     public void deleteChallenge(Long id, User admin) {
         CustomChallenge c = challengeRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Défi introuvable : " + id));
+        runRepository.deleteByChallengeId(c.getId());
         challengeRepository.delete(c);
+        log.info("Défi personnalisé #{} ({}) supprimé par {}", id, c.getAssetName(), admin != null ? admin.getEmail() : "admin");
     }
 
     // ─────────────────────────────────────────────────────────────────────────────
@@ -166,10 +166,12 @@ public class CustomChallengeService {
     ) {
         int totalSteps = 120; // 120 bougies par session
         List<DuelPricePointDto> trajectory = new ArrayList<>();
-        double currentPrice = initialPrice.doubleValue();
+        double prevClose = initialPrice.doubleValue();
+        double currentPrice = prevClose;
         Random rng = new Random(1337);
 
         // Trier les phases par ordre chronologique
+        phases = new ArrayList<>(phases);
         phases.sort(Comparator.comparingInt(ChallengePhaseDto::getStartMinute));
 
         for (int step = 0; step < totalSteps; step++) {
@@ -197,8 +199,9 @@ public class CustomChallengeService {
                 default -> 0.012; // MEDIUM
             };
 
-            double shock = (rng.nextDouble() - 0.49) * volMultiplier;
-            currentPrice = Math.max(0.50, currentPrice * (1.0 + drift + shock));
+            double shock = (rng.nextDouble() - 0.50) * volMultiplier;
+            double openVal = prevClose;
+            currentPrice = Math.max(0.50, openVal * (1.0 + drift + shock));
 
             // Si c'est le début de la phase, injecter le breaking news de l'admin
             String hint = null;
@@ -209,10 +212,12 @@ public class CustomChallengeService {
                 }
             }
 
+            BigDecimal pOpen = BigDecimal.valueOf(openVal).setScale(2, RoundingMode.HALF_UP);
             BigDecimal pClose = BigDecimal.valueOf(currentPrice).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal pOpen = BigDecimal.valueOf(currentPrice * (1.0 - (rng.nextDouble() - 0.5) * 0.008)).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal pHigh = BigDecimal.valueOf(Math.max(pOpen.doubleValue(), pClose.doubleValue()) * (1.0 + rng.nextDouble() * 0.009)).setScale(2, RoundingMode.HALF_UP);
-            BigDecimal pLow = BigDecimal.valueOf(Math.min(pOpen.doubleValue(), pClose.doubleValue()) * (1.0 - rng.nextDouble() * 0.009)).setScale(2, RoundingMode.HALF_UP);
+            double bodyMax = Math.max(pOpen.doubleValue(), pClose.doubleValue());
+            double bodyMin = Math.min(pOpen.doubleValue(), pClose.doubleValue());
+            BigDecimal pHigh = BigDecimal.valueOf(bodyMax * (1.0 + (0.002 + rng.nextDouble() * 0.009))).setScale(2, RoundingMode.HALF_UP);
+            BigDecimal pLow = BigDecimal.valueOf(Math.max(0.20, bodyMin * (1.0 - (0.002 + rng.nextDouble() * 0.009)))).setScale(2, RoundingMode.HALF_UP);
             long vol = (long) (15000 + rng.nextInt(60000));
 
             trajectory.add(DuelPricePointDto.builder()
@@ -224,6 +229,8 @@ public class CustomChallengeService {
                     .volume(vol)
                     .hint(hint)
                     .build());
+
+            prevClose = pClose.doubleValue();
         }
 
         return trajectory;
@@ -360,8 +367,53 @@ public class CustomChallengeService {
 
     private CustomChallengeDto toDto(CustomChallenge c) {
         List<ChallengePhaseDto> phases = deserializePhases(c.getTimelineEvents());
-        List<DuelPricePointDto> trajectory = deserializeTrajectory(c.getGeneratedTrajectory());
+        List<DuelPricePointDto> trajectory = normalizeCandlestickContinuity(
+                deserializeTrajectory(c.getGeneratedTrajectory()),
+                c.getInitialPrice()
+        );
         return toDto(c, phases, trajectory);
+    }
+
+    /**
+     * Garantit une continuité OHLC japonaise authentique : open[i] = close[i-1],
+     * afin que toute baisse (close < open) s'affiche en chandelier ROUGE et toute hausse en VERT.
+     */
+    public static List<DuelPricePointDto> normalizeCandlestickContinuity(
+            List<DuelPricePointDto> raw,
+            BigDecimal initialPrice
+    ) {
+        if (raw == null || raw.isEmpty()) return Collections.emptyList();
+        List<DuelPricePointDto> normalized = new ArrayList<>(raw.size());
+        BigDecimal prevClose = initialPrice != null && initialPrice.compareTo(BigDecimal.ZERO) > 0
+                ? initialPrice.setScale(2, RoundingMode.HALF_UP)
+                : (raw.get(0).getOpen() != null ? raw.get(0).getOpen() : new BigDecimal("100.00"));
+
+        for (int i = 0; i < raw.size(); i++) {
+            DuelPricePointDto p = raw.get(i);
+            BigDecimal close = p.getClose() != null
+                    ? p.getClose().setScale(2, RoundingMode.HALF_UP)
+                    : prevClose;
+            BigDecimal open = (i == 0 && p.getOpen() != null)
+                    ? p.getOpen().setScale(2, RoundingMode.HALF_UP)
+                    : prevClose;
+            BigDecimal bodyMax = open.max(close);
+            BigDecimal bodyMin = open.min(close);
+            BigDecimal high = p.getHigh() != null ? p.getHigh().max(bodyMax) : bodyMax;
+            BigDecimal low = p.getLow() != null ? p.getLow().min(bodyMin) : bodyMin;
+
+            normalized.add(DuelPricePointDto.builder()
+                    .step(p.getStep() > 0 ? p.getStep() : i + 1)
+                    .open(open)
+                    .high(high.setScale(2, RoundingMode.HALF_UP))
+                    .low(low.setScale(2, RoundingMode.HALF_UP))
+                    .close(close)
+                    .volume(p.getVolume() > 0 ? p.getVolume() : 25000L)
+                    .hint(p.getHint())
+                    .build());
+
+            prevClose = close;
+        }
+        return normalized;
     }
 
     private CustomChallengeDto toDto(CustomChallenge c, List<ChallengePhaseDto> phases, List<DuelPricePointDto> trajectory) {

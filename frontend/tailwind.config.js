@@ -1,5 +1,6 @@
 /** @type {import('tailwindcss').Config} */
 export default {
+  darkMode: 'class',
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
@@ -126,6 +127,26 @@ export default {
           '0%, 100%': { backgroundPosition: '0% 50%' },
           '50%': { backgroundPosition: '100% 50%' },
         },
+        auroraDrift1: {
+          '0%, 100%': { transform: 'translate3d(0px, 0px, 0) scale(1)' },
+          '33%': { transform: 'translate3d(60px, -40px, 0) scale(1.12)' },
+          '66%': { transform: 'translate3d(-40px, 35px, 0) scale(0.95)' },
+        },
+        auroraDrift2: {
+          '0%, 100%': { transform: 'translate3d(0px, 0px, 0) scale(1.05)' },
+          '33%': { transform: 'translate3d(-70px, 45px, 0) scale(0.92)' },
+          '66%': { transform: 'translate3d(45px, -30px, 0) scale(1.15)' },
+        },
+        auroraDrift3: {
+          '0%, 100%': { transform: 'translate3d(0px, 0px, 0) scale(1)' },
+          '50%': { transform: 'translate3d(50px, -55px, 0) scale(1.18)' },
+        },
+        scanSweep: {
+          '0%': { transform: 'translateY(-15vh)', opacity: '0' },
+          '15%': { opacity: '0.65' },
+          '85%': { opacity: '0.65' },
+          '100%': { transform: 'translateY(115vh)', opacity: '0' },
+        },
       },
       animation: {
         shimmer: 'shimmer 1.8s linear infinite',
@@ -148,6 +169,10 @@ export default {
         'orbital-reverse': 'orbitalReverse 3.1s linear infinite',
         'ai-sweep': 'aiBarSweep 2.4s ease-in-out infinite',
         'draw-line': 'drawLine 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards',
+        'aurora-1': 'auroraDrift1 18s ease-in-out infinite',
+        'aurora-2': 'auroraDrift2 22s ease-in-out infinite',
+        'aurora-3': 'auroraDrift3 26s ease-in-out infinite',
+        'scan-sweep': 'scanSweep 9s ease-in-out infinite',
       }
     },
   },

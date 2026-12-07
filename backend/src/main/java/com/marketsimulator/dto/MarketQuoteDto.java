@@ -19,6 +19,10 @@ public class MarketQuoteDto {
 
     private BigDecimal price;
 
+    private BigDecimal change24hPct;
+
+    private BigDecimal previousClose;
+
     @JsonFormat(shape = JsonFormat.Shape.STRING)
     private Instant ts;
 

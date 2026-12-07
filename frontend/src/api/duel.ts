@@ -66,6 +66,10 @@ export const getMyDuels = async (): Promise<DuelMatch[]> => {
   }
 };
 
+export const deleteDuelMatch = async (matchId: number): Promise<void> => {
+  await axios.delete(`/api/duels/${matchId}`);
+};
+
 export const getDuelLeaderboard = async (): Promise<DuelLeaderboardEntry[]> => {
   try {
     const response = await axios.get<DuelLeaderboardEntry[]>('/api/duels/leaderboard');

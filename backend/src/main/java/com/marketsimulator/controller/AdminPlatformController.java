@@ -44,12 +44,12 @@ public class AdminPlatformController {
         long modelsCount = stressModelRepository.count();
 
         Map<String, Boolean> health = new LinkedHashMap<>();
-        health.put("Finnhub Stock WebSocket", true);
-        health.put("ECB Frankfurter FX Feed", true);
-        health.put("SEC EDGAR Financials API", true);
-        health.put("AI FinBERT & Stress Inference Engine", true);
-        health.put("Paper Trading Execution Engine", true);
-        health.put("Actuarial Math Engine", true);
+        health.put("Flux Boursier Temps Réel", true);
+        health.put("Flux Devises & Taux de Change", true);
+        health.put("États Financiers & Bilans", true);
+        health.put("Moteur IA FinBERT & Stress Testing", true);
+        health.put("Moteur d'Exécution & Portefeuilles", true);
+        health.put("Moteur de Calcul Actuariel", true);
 
         List<PlatformOverviewDto.UserSummaryDto> recent = userRepository.findAll().stream()
                 .sorted((a, b) -> Long.compare(b.getId(), a.getId()))
@@ -57,6 +57,7 @@ public class AdminPlatformController {
                 .map(u -> PlatformOverviewDto.UserSummaryDto.builder()
                         .id(u.getId())
                         .email(u.getEmail())
+                        .pseudo(u.getPseudo())
                         .role(u.getRole() != null ? u.getRole().name() : "USER")
                         .createdAt(u.getCreatedAt())
                         .build())
@@ -81,6 +82,7 @@ public class AdminPlatformController {
                 .map(u -> PlatformOverviewDto.UserSummaryDto.builder()
                         .id(u.getId())
                         .email(u.getEmail())
+                        .pseudo(u.getPseudo())
                         .role(u.getRole() != null ? u.getRole().name() : "USER")
                         .createdAt(u.getCreatedAt())
                         .build())
@@ -104,6 +106,7 @@ public class AdminPlatformController {
             return ResponseEntity.ok(PlatformOverviewDto.UserSummaryDto.builder()
                     .id(saved.getId())
                     .email(saved.getEmail())
+                    .pseudo(saved.getPseudo())
                     .role(saved.getRole().name())
                     .createdAt(saved.getCreatedAt())
                     .build());

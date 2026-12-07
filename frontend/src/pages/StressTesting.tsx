@@ -16,6 +16,7 @@ import {
   Layers,
   Sparkles,
   Activity,
+  Trash2,
 } from 'lucide-react';
 import {
   stressApi,
@@ -48,6 +49,18 @@ import {
 
 type StressTab = 'runs' | 'scenarios' | 'models' | 'import';
 
+const DEFAULT_MODEL_NAMES: Record<string, string> = {
+  RANDOM_FOREST: 'RandomForest-Risk-v1',
+  GRADIENT_BOOSTING: 'GradientBoosting-Risk-v1',
+  RIDGE: 'Ridge-Risk-v1',
+};
+
+const MODEL_TYPE_BADGE_STYLES: Record<string, string> = {
+  RANDOM_FOREST: 'bg-emerald-500/12 border-emerald-500/30 text-emerald-300',
+  GRADIENT_BOOSTING: 'bg-violet-500/12 border-violet-500/30 text-violet-300',
+  RIDGE: 'bg-sky-500/12 border-sky-500/30 text-sky-300',
+};
+
 export const StressTesting: React.FC = () => {
   const toast = useToast();
   const { user } = useAuth();
@@ -65,11 +78,21 @@ export const StressTesting: React.FC = () => {
 
   // ML Models State
   const [models, setModels] = useState<StressModel[]>([]);
-  const [modelName, setModelName] = useState('RandomForest-Risk-v1');
+  const [modelName, setModelName] = useState(DEFAULT_MODEL_NAMES.RANDOM_FOREST);
   const [modelType, setModelType] = useState('RANDOM_FOREST');
   const [targetKey, setTargetKey] = useState('expected_loss');
   const [training, setTraining] = useState(false);
   const [trainError, setTrainError] = useState<string | null>(null);
+
+  const handleModelTypeChange = (nextType: string) => {
+    setModelType(nextType);
+    const trimmed = modelName.trim();
+    const isDefaultName =
+      !trimmed || Object.values(DEFAULT_MODEL_NAMES).includes(trimmed);
+    if (isDefaultName && DEFAULT_MODEL_NAMES[nextType]) {
+      setModelName(DEFAULT_MODEL_NAMES[nextType]);
+    }
+  };
 
   // Scenarios State
   const [scenarios, setScenarios] = useState<StressScenario[]>([]);
@@ -78,10 +101,10 @@ export const StressTesting: React.FC = () => {
     'Choc de taux +300bps et récession PIB -3%'
   );
   const [shockRates, setShockRates] = useState<Record<string, number>>({
-    interest_rate: 0.03,
-    inflation_rate: 0.04,
-    gdp_growth: -0.03,
-    unemployment_rate: 0.025,
+    interest_rate: 3.0,
+    inflation_rate: 4.0,
+    gdp_growth: -3.0,
+    unemployment_rate: 2.5,
   });
   const [savingScenario, setSavingScenario] = useState(false);
   const [scenarioError, setScenarioError] = useState<string | null>(null);
@@ -102,6 +125,10 @@ export const StressTesting: React.FC = () => {
   const [modalBankResult, setModalBankResult] = useState<StressResult | null>(null);
   const [modalExplanation, setModalExplanation] = useState<LocalXaiExplanation | null>(null);
   const [loadingXai, setLoadingXai] = useState(false);
+
+  // Inline Delete Confirmation State
+  const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
+  const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
   useEffect(() => {
     loadBanks();
@@ -251,7 +278,10 @@ export const StressTesting: React.FC = () => {
       await loadModels();
       setSelectedModelId(trained.id);
       setActiveTab('models');
-      toast.ai(`Modèle "${trained.name}" calibré`, 'Métriques R² / MAE et arbre SHAP prêts.');
+      toast.ai(
+        `Modèle "${trained.name}" (${trained.modelType}) calibré`,
+        'Métriques R² / MAE / RMSE et explicabilité SHAP prêtes.'
+      );
     } catch (err: any) {
       const msg =
         err.response?.data?.message || err.message || "Erreur lors de l'entraînement du modèle.";
@@ -293,10 +323,10 @@ export const StressTesting: React.FC = () => {
         'Forte inflation persistante (+4%) avec hausse brutale des taux (+300bps) et contraction du PIB (-3%)'
       );
       setShockRates({
-        interest_rate: 0.03,
-        inflation_rate: 0.04,
-        gdp_growth: -0.03,
-        unemployment_rate: 0.025,
+        interest_rate: 3.0,
+        inflation_rate: 4.0,
+        gdp_growth: -3.0,
+        unemployment_rate: 2.5,
       });
     } else if (preset === 'rates') {
       setScenarioName('Choc Taux Directeur (+350 bps)');
@@ -304,9 +334,9 @@ export const StressTesting: React.FC = () => {
         'Hausse continue des taux directeurs réduisant la marge nette et augmentant le coût du refinancement'
       );
       setShockRates({
-        interest_rate: 0.035,
-        deposit_growth: -0.04,
-        loan_growth: -0.02,
+        interest_rate: 3.5,
+        deposit_growth: -4.0,
+        loan_growth: -2.0,
       });
     } else {
       setScenarioName('Crise Immobilière & Défauts Crédit');
@@ -314,11 +344,117 @@ export const StressTesting: React.FC = () => {
         'Effondrement des prix immobiliers, hausse des créances douteuses (NPL +4%) et récession'
       );
       setShockRates({
-        npl_ratio: 0.04,
-        gdp_growth: -0.035,
-        unemployment_rate: 0.03,
-        fx_change: 0.05,
+        npl_ratio: 4.0,
+        gdp_growth: -3.5,
+        unemployment_rate: 3.0,
+        fx_change: 5.0,
       });
+    }
+  };
+
+  const handleDeleteModel = async (model: StressModel) => {
+    const key = `model-${model.id}`;
+    setDeletingKey(key);
+    try {
+      const res = await stressApi.deleteModel(model.id);
+      setConfirmDeleteKey(null);
+      const [nextModels, nextRuns] = await Promise.all([
+        stressApi.getModels(),
+        stressApi.getRuns(),
+      ]);
+      setModels(nextModels);
+      setRuns(nextRuns);
+
+      if (selectedModelId === model.id) {
+        setSelectedModelId(nextModels.length > 0 ? nextModels[0].id : '');
+      }
+      if (selectedRunId != null && !nextRuns.some((r) => r.id === selectedRunId)) {
+        if (nextRuns.length > 0) {
+          setSelectedRunId(nextRuns[0].id);
+          loadRunDetail(nextRuns[0].id);
+        } else {
+          setSelectedRunId(null);
+          setRunDetail(null);
+          setRunResults([]);
+        }
+      }
+      const runsNote =
+        res.deletedRunsCount && res.deletedRunsCount > 0
+          ? ` (${res.deletedRunsCount} simulation(s) liée(s) supprimée(s))`
+          : '';
+      toast.success(`Modèle "${model.name}" supprimé${runsNote}.`);
+    } catch (err: any) {
+      const msg =
+        err.response?.data?.message || err.message || 'Impossible de supprimer ce modèle ML.';
+      toast.error(msg);
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const handleDeleteScenario = async (scenario: StressScenario) => {
+    const key = `scenario-${scenario.id}`;
+    setDeletingKey(key);
+    try {
+      const res = await stressApi.deleteScenario(scenario.id);
+      setConfirmDeleteKey(null);
+      const [nextScenarios, nextRuns] = await Promise.all([
+        stressApi.getScenarios(),
+        stressApi.getRuns(),
+      ]);
+      setScenarios(nextScenarios);
+      setRuns(nextRuns);
+
+      if (selectedScenarioId === scenario.id) {
+        setSelectedScenarioId(nextScenarios.length > 0 ? nextScenarios[0].id : '');
+      }
+      if (selectedRunId != null && !nextRuns.some((r) => r.id === selectedRunId)) {
+        if (nextRuns.length > 0) {
+          setSelectedRunId(nextRuns[0].id);
+          loadRunDetail(nextRuns[0].id);
+        } else {
+          setSelectedRunId(null);
+          setRunDetail(null);
+          setRunResults([]);
+        }
+      }
+      const runsNote =
+        res.deletedRunsCount && res.deletedRunsCount > 0
+          ? ` (${res.deletedRunsCount} simulation(s) liée(s) supprimée(s))`
+          : '';
+      toast.success(`Scénario "${scenario.name}" supprimé${runsNote}.`);
+    } catch (err: any) {
+      const msg =
+        err.response?.data?.message || err.message || 'Impossible de supprimer ce scénario.';
+      toast.error(msg);
+    } finally {
+      setDeletingKey(null);
+    }
+  };
+
+  const handleDeleteRun = async (runId: number) => {
+    const key = `run-${runId}`;
+    setDeletingKey(key);
+    try {
+      await stressApi.deleteRun(runId);
+      setConfirmDeleteKey(null);
+      const nextRuns = await stressApi.getRuns();
+      setRuns(nextRuns);
+      if (nextRuns.length > 0) {
+        setSelectedRunId(nextRuns[0].id);
+        loadRunDetail(nextRuns[0].id);
+      } else {
+        setSelectedRunId(null);
+        setRunDetail(null);
+        setRunResults([]);
+      }
+      toast.success(`Simulation #${runId} supprimée.`);
+    } catch (err: any) {
+      const msg =
+        err.response?.data?.message || err.message || 'Impossible de supprimer cette simulation.';
+      toast.error(msg);
+    } finally {
+      setDeletingKey(null);
     }
   };
 
@@ -363,23 +499,44 @@ export const StressTesting: React.FC = () => {
         'LOCAL',
         bankResult.bankId
       );
-      if (xaiRes.content?.local_explanations && xaiRes.content.local_explanations.length > 0) {
-        setModalExplanation(xaiRes.content.local_explanations[0]);
-      } else if (xaiRes.content?.contributions) {
+      const contentAny = xaiRes.content as Record<string, any> | undefined;
+      const sourceObj =
+        contentAny?.local_explanations && contentAny.local_explanations.length > 0
+          ? contentAny.local_explanations[0]
+          : contentAny?.contributions
+            ? contentAny
+            : null;
+
+      if (sourceObj) {
         setModalExplanation({
           id: bankResult.bankId,
-          base_value: xaiRes.content.base_value ?? 0,
+          enrichmentVersion: sourceObj.enrichmentVersion,
+          base_value: Number(sourceObj.base_value ?? sourceObj.baseValue ?? 0),
           predicted_value: Number(
-            bankResult.stressed?.[runDetail?.targetKey || 'target'] ??
+            sourceObj.predicted_value ??
+              sourceObj.outputValue ??
+              bankResult.stressed?.[runDetail?.targetKey || 'target'] ??
               bankResult.stressed?.['expected_loss'] ??
               0
           ),
-          contributions: xaiRes.content.contributions,
+          baselinePrediction:
+            sourceObj.baselinePrediction != null ? Number(sourceObj.baselinePrediction) : undefined,
+          stressedPrediction:
+            sourceObj.stressedPrediction != null ? Number(sourceObj.stressedPrediction) : undefined,
+          deltaPrediction:
+            sourceObj.deltaPrediction != null ? Number(sourceObj.deltaPrediction) : undefined,
+          summaryFr: sourceObj.summaryFr,
+          stressContext: sourceObj.stressContext,
+          contributions: sourceObj.contributions ?? [],
         });
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to load XAI explanation', err);
-      toast.error('Impossible de charger les contributions SHAP.');
+      const errMsg =
+        err?.response?.data?.message ||
+        err?.response?.data?.error ||
+        'Impossible de charger les contributions SHAP.';
+      toast.error(errMsg);
     } finally {
       setLoadingXai(false);
     }
@@ -421,7 +578,7 @@ export const StressTesting: React.FC = () => {
                   Stress Testing Bancaire & IA Explicable (SHAP)
                 </h2>
                 <span className="hidden sm:inline text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-violet-500/15 text-violet-300 border border-violet-500/25">
-                  Microservice FastAPI
+                  Moteur IA Quantitatif
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-1 max-w-2xl">
@@ -618,7 +775,7 @@ export const StressTesting: React.FC = () => {
               </h3>
 
               <p className="text-xs text-slate-400 leading-relaxed">
-                Le microservice FastAPI calibre le modèle sélectionné sur vos séries bancaires importées et calcule automatiquement ses métriques de validation (<strong className="text-slate-200">R²</strong>, <strong className="text-slate-200">MAE</strong>).
+                Le moteur IA calibre le modèle sélectionné sur vos séries bancaires importées et calcule automatiquement ses métriques de validation (<strong className="text-slate-200">R²</strong>, <strong className="text-slate-200">MAE</strong>).
               </p>
 
               <div className="space-y-3 text-xs">
@@ -636,12 +793,12 @@ export const StressTesting: React.FC = () => {
                   <label className="text-slate-400 font-medium block mb-1.5">Algorithme</label>
                   <select
                     value={modelType}
-                    onChange={(e) => setModelType(e.target.value)}
+                    onChange={(e) => handleModelTypeChange(e.target.value)}
                     className="w-full bg-[#0B1220] border border-subtle focus:border-violet-500 rounded-xl px-3 py-2 text-white focus:outline-none"
                   >
                     <option value="RANDOM_FOREST">Random Forest Regressor</option>
                     <option value="GRADIENT_BOOSTING">Gradient Boosting Regressor</option>
-                    <option value="RIDGE">Ridge Linear Regression</option>
+                    <option value="RIDGE">Ridge Linear Regression (StandardScaler + L2)</option>
                   </select>
                 </div>
 
@@ -723,7 +880,12 @@ export const StressTesting: React.FC = () => {
                       <div>
                         <span className="font-bold text-white text-sm block">{m.name}</span>
                         <div className="flex flex-wrap items-center gap-2 mt-1.5">
-                          <span className="text-[10px] bg-[#142035] border border-subtle text-slate-300 px-2 py-0.5 rounded font-mono">
+                          <span
+                            className={`text-[10px] border px-2 py-0.5 rounded font-mono font-semibold ${
+                              MODEL_TYPE_BADGE_STYLES[m.modelType] ??
+                              'bg-[#142035] border-subtle text-slate-300'
+                            }`}
+                          >
                             {m.modelType}
                           </span>
                           <span className="text-[11px] text-violet-300 font-mono">
@@ -732,13 +894,21 @@ export const StressTesting: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-3 font-mono tabular-nums">
+                      <div className="flex flex-wrap items-center gap-2.5 font-mono tabular-nums">
                         <div className="px-3 py-1.5 rounded-lg bg-[#101A2B] border border-subtle text-right">
                           <span className="text-[9px] uppercase text-slate-500 block">MAE Test</span>
                           <span className="text-xs font-bold text-sky-300">
                             {m.metrics?.mae != null ? Number(m.metrics.mae).toFixed(4) : 'N/A'}
                           </span>
                         </div>
+                        {m.metrics?.rmse != null && (
+                          <div className="px-3 py-1.5 rounded-lg bg-[#101A2B] border border-subtle text-right">
+                            <span className="text-[9px] uppercase text-slate-500 block">RMSE</span>
+                            <span className="text-xs font-bold text-violet-300">
+                              {Number(m.metrics.rmse).toFixed(4)}
+                            </span>
+                          </div>
+                        )}
                         <div className="px-3 py-1.5 rounded-lg bg-[#101A2B] border border-subtle text-right">
                           <span className="text-[9px] uppercase text-slate-500 block">R² Score</span>
                           <span
@@ -749,6 +919,38 @@ export const StressTesting: React.FC = () => {
                             {m.metrics?.r2 != null ? Number(m.metrics.r2).toFixed(4) : 'N/A'}
                           </span>
                         </div>
+
+                        {isAdmin && (
+                          confirmDeleteKey === `model-${m.id}` ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingKey === `model-${m.id}`}
+                                onClick={() => handleDeleteModel(m)}
+                                className="px-2.5 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/45 text-rose-300 text-[10px] font-bold transition-colors disabled:opacity-50"
+                              >
+                                {deletingKey === `model-${m.id}` ? '…' : 'Supprimer'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="px-2 py-1.5 rounded-lg bg-[#142035] border border-subtle text-slate-400 hover:text-white text-[10px] transition-colors"
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(`model-${m.id}`)}
+                              title="Supprimer ce modèle ML"
+                              aria-label={`Supprimer le modèle ${m.name}`}
+                              className="p-2 rounded-lg bg-[#101A2B] hover:bg-rose-500/15 border border-subtle hover:border-rose-500/40 text-slate-400 hover:text-rose-400 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )
+                        )}
                       </div>
                     </div>
                   ))}
@@ -827,7 +1029,7 @@ export const StressTesting: React.FC = () => {
 
                 <div>
                   <span className="text-slate-400 font-medium block mb-2">
-                    Chocs appliqués (Deltas Δ)
+                    Chocs appliqués (Deltas Δ en points de %)
                   </span>
                   <div className="space-y-2">
                     {Object.entries(shockRates).map(([k, v]) => (
@@ -838,7 +1040,7 @@ export const StressTesting: React.FC = () => {
                         <span className="font-mono text-slate-300 text-[11px]">{k}</span>
                         <input
                           type="number"
-                          step="0.005"
+                          step="0.25"
                           value={v}
                           onChange={(e) => {
                             const val = parseFloat(e.target.value) || 0;
@@ -902,9 +1104,40 @@ export const StressTesting: React.FC = () => {
                     >
                       <div className="flex items-center justify-between gap-2">
                         <span className="font-bold text-white text-sm">{s.name}</span>
-                        <span className="text-[11px] font-mono text-slate-500">
-                          {new Date(s.createdAt).toLocaleDateString('fr-FR')}
-                        </span>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <span className="text-[11px] font-mono text-slate-500">
+                            {new Date(s.createdAt).toLocaleDateString('fr-FR')}
+                          </span>
+                          {confirmDeleteKey === `scenario-${s.id}` ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={deletingKey === `scenario-${s.id}`}
+                                onClick={() => handleDeleteScenario(s)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/45 text-rose-300 text-[10px] font-bold transition-colors disabled:opacity-50"
+                              >
+                                {deletingKey === `scenario-${s.id}` ? '…' : 'Supprimer'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteKey(null)}
+                                className="px-2 py-1 rounded-lg bg-[#142035] border border-subtle text-slate-400 hover:text-white text-[10px] transition-colors"
+                              >
+                                Annuler
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteKey(`scenario-${s.id}`)}
+                              title="Supprimer ce scénario"
+                              aria-label={`Supprimer le scénario ${s.name}`}
+                              className="p-1.5 rounded-lg bg-[#101A2B] hover:bg-rose-500/15 border border-subtle hover:border-rose-500/40 text-slate-400 hover:text-rose-400 transition-colors"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {s.description && (
                         <p className="text-xs text-slate-400 leading-relaxed">{s.description}</p>
@@ -975,22 +1208,47 @@ export const StressTesting: React.FC = () => {
                   <label className="text-[11px] text-slate-400 font-medium block mb-1.5">
                     Historique des Exécutions
                   </label>
-                  <select
-                    value={selectedRunId ?? ''}
-                    onChange={(e) => {
-                      const id = Number(e.target.value);
-                      setSelectedRunId(id);
-                      if (id) loadRunDetail(id);
-                    }}
-                    className="w-full bg-[#0B1220] border border-subtle focus:border-violet-500 rounded-xl px-3 py-2 text-white text-xs font-mono focus:outline-none"
-                  >
-                    <option value="">Consulter un run…</option>
-                    {runs.map((r) => (
-                      <option key={r.id} value={r.id}>
-                        Run #{r.id} · {r.scenarioName} ({r.status})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={selectedRunId ?? ''}
+                      onChange={(e) => {
+                        const id = Number(e.target.value);
+                        setSelectedRunId(id);
+                        setConfirmDeleteKey(null);
+                        if (id) loadRunDetail(id);
+                      }}
+                      className="flex-1 min-w-0 bg-[#0B1220] border border-subtle focus:border-violet-500 rounded-xl px-3 py-2 text-white text-xs font-mono focus:outline-none"
+                    >
+                      <option value="">Consulter un run…</option>
+                      {runs.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          Run #{r.id} · {r.scenarioName} ({r.status})
+                        </option>
+                      ))}
+                    </select>
+                    {selectedRunId != null && (
+                      confirmDeleteKey === `run-${selectedRunId}` ? (
+                        <button
+                          type="button"
+                          disabled={deletingKey === `run-${selectedRunId}`}
+                          onClick={() => handleDeleteRun(selectedRunId)}
+                          className="px-2.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/45 text-rose-300 text-[10px] font-bold transition-colors shrink-0 disabled:opacity-50"
+                        >
+                          {deletingKey === `run-${selectedRunId}` ? '…' : 'OK'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteKey(`run-${selectedRunId}`)}
+                          title={`Supprimer la simulation #${selectedRunId}`}
+                          aria-label={`Supprimer la simulation ${selectedRunId}`}
+                          className="p-2 rounded-xl bg-[#0B1220] hover:bg-rose-500/15 border border-subtle hover:border-rose-500/40 text-slate-400 hover:text-rose-400 transition-colors shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )
+                    )}
+                  </div>
                 </div>
 
                 <button
@@ -1195,8 +1453,15 @@ export const StressTesting: React.FC = () => {
                           runDetail.nonConventionalStats &&
                           runDetail.conventionalStats.count > 0 &&
                           runDetail.nonConventionalStats.count > 0 ? (
-                            runDetail.nonConventionalStats.avgDelta <
-                            runDetail.conventionalStats.avgDelta ? (
+                            Math.abs(
+                              runDetail.nonConventionalStats.avgDelta -
+                                runDetail.conventionalStats.avgDelta
+                            ) < 0.0001 ? (
+                              <span>
+                                Les deux catégories bancaires subissent un impact moyen quasi identique sur ce scénario.
+                              </span>
+                            ) : runDetail.nonConventionalStats.avgDelta <
+                              runDetail.conventionalStats.avgDelta ? (
                               <span>
                                 Les banques <strong className="text-emerald-400">non-conventionnelles</strong> affichent une résilience supérieure de{' '}
                                 <strong className="font-mono text-white">

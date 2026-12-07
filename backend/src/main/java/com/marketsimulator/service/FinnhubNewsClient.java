@@ -74,16 +74,21 @@ public class FinnhubNewsClient {
     }
 
     /**
-     * Optionnel : Actualités générales de marché
-     * GET https://finnhub.io/api/v1/news?category=general&token=...
+     * Actualités générales de marché par catégorie Finnhub (general, forex, crypto, merger)
+     * GET https://finnhub.io/api/v1/news?category=...&token=...
      */
     public List<FinnhubNewsItemDto> fetchGeneralNews() {
+        return fetchMarketNews("general");
+    }
+
+    public List<FinnhubNewsItemDto> fetchMarketNews(String category) {
         if (apiKey == null || apiKey.isBlank()) {
             return Collections.emptyList();
         }
+        String cleanCategory = (category == null || category.isBlank()) ? "general" : category.trim().toLowerCase();
 
         String url = UriComponentsBuilder.fromHttpUrl(FINNHUB_BASE_URL + "/news")
-                .queryParam("category", "general")
+                .queryParam("category", cleanCategory)
                 .queryParam("token", apiKey)
                 .toUriString();
 
@@ -96,7 +101,7 @@ public class FinnhubNewsClient {
             );
             return response.getBody() != null ? response.getBody() : Collections.emptyList();
         } catch (Exception ex) {
-            log.error("[FINNHUB NEWS GENERAL ERROR] {}", ex.getMessage());
+            log.warn("[FINNHUB NEWS {} ERROR] {}", cleanCategory.toUpperCase(), ex.getMessage());
             return Collections.emptyList();
         }
     }

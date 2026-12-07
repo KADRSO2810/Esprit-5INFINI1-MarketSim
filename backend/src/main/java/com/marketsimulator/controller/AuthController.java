@@ -13,10 +13,14 @@ import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -47,5 +51,12 @@ public class AuthController {
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request) {
         LoginResponse response = authService.login(request);
         return ResponseEntity.ok(response);
+    }
+
+    @Operation(summary = "Vérifier en temps réel la disponibilité d'un pseudo unique avant inscription")
+    @GetMapping("/check-pseudo")
+    public ResponseEntity<Map<String, Object>> checkPseudo(@RequestParam("pseudo") String pseudo) {
+        boolean available = authService.isPseudoAvailable(pseudo);
+        return ResponseEntity.ok(Map.of("pseudo", pseudo, "available", available));
     }
 }

@@ -54,4 +54,13 @@ public class ExpertSignalDto {
     private Boolean isWeekend247; // true si actif de trading continu 24/7 (Crypto)
     private Boolean isDailyTopPick; // true si Top Pick du jour
     private Integer dailyTopRank; // 1, 2 ou 3
+    private String setupType;
+    private Double expectancyPct;
+    private Double rsi14;
+    private Double atrPct;
+    private Double empiricalTpHitRate;
+    private Integer backtestSampleSize;
+    private String selectionRationale;
+    private List<SignalFactorDto> factors;
+    private List<String> riskWarnings;
 }

@@ -3,6 +3,8 @@ import api from './axios';
 export interface MarketQuote {
   symbol: string;
   price: number;
+  change24hPct?: number;
+  previousClose?: number;
   ts: string;
   source: string;
 }
@@ -49,10 +51,12 @@ export const getCandles = async (
   resolution: string = '15',
   from?: number,
   to?: number,
-  refresh: boolean = false
+  refresh: boolean = false,
+  signal?: AbortSignal
 ): Promise<CandleItem[]> => {
   const response = await api.get<CandleItem[]>('/api/market/candles', {
     params: { symbol, resolution, from, to, refresh },
+    signal,
   });
   return response.data;
 };

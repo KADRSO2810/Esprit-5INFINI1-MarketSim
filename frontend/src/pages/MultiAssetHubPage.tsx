@@ -1,8 +1,18 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, CSSProperties } from 'react';
 import { AppShell } from '../components/layout/AppShell';
 import { OrderModal } from '../components/OrderModal';
+import { TradingViewChart } from '../components/TradingViewChart';
+import { PortfolioDiversificationChart } from '../components/PortfolioDiversificationChart';
 import { OrderBookWidget } from '../components/trading/OrderBookWidget';
 import { VoiceTradingDeskModal } from '../components/trading/VoiceTradingDeskModal';
+import { useMarketWebSocket, LiveQuote } from '../hooks/useMarketWebSocket';
+import { notifyPendingOrdersUpdated } from '../hooks/usePendingLimitOrders';
+import {
+  getPortfolioSummary,
+  getPositions,
+  PortfolioSummary,
+  PositionItem,
+} from '../api/trading';
 import {
   multiAssetApi,
   ForexQuote,
@@ -27,11 +37,44 @@ import {
   RefreshCw,
   PieChart as PieChartIcon,
   Mic,
+  ChevronLeft,
+  ChevronRight,
+  BarChart2,
+  SlidersHorizontal,
+  Zap,
+  ShoppingCart,
+  Minus,
 } from 'lucide-react';
-import { useToast, PageTransition, QuantOrbitalLoader } from '../components/ui';
+import {
+  useToast,
+  PageTransition,
+  QuantOrbitalLoader,
+  AssetLogo,
+  LivePulseDot,
+  AnimatedPriceIndicator,
+} from '../components/ui';
+import { getAssetDisplay } from '../utils/assetCatalog';
+
+interface UnifiedMultiAssetItem {
+  symbol: string;
+  displayName: string;
+  assetClass: 'FOREX' | 'BOND' | 'COMMODITY';
+  price: number;
+  bid: number;
+  ask: number;
+  changePct: number;
+  sourceLabel: string;
+  sessionLabel: string;
+  detailLabel: string;
+  decimals: number;
+  prefix: string;
+  timestamp: string;
+}
 
 export const MultiAssetHubPage: React.FC = () => {
   const toast = useToast();
+  const stripScrollRef = useRef<HTMLDivElement>(null);
+  const workstationRef = useRef<HTMLDivElement>(null);
   const [activeTab, setActiveTab] = useState<'ALL' | 'FOREX' | 'BOND' | 'COMMODITY' | 'PORTFOLIO'>('ALL');
 
   // Market data states
@@ -39,7 +82,13 @@ export const MultiAssetHubPage: React.FC = () => {
   const [bonds, setBonds] = useState<BondInstrument[]>([]);
   const [commodities, setCommodities] = useState<CommodityInstrument[]>([]);
   const [allocation, setAllocation] = useState<AssetAllocationBreakdown | null>(null);
+  const [portfolioSummary, setPortfolioSummary] = useState<PortfolioSummary | null>(null);
+  const [positions, setPositions] = useState<PositionItem[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+
+  // Live TradingView Workstation state
+  const [selectedSymbol, setSelectedSymbol] = useState<string>('EUR/USD');
+  const [rightPanelTab, setRightPanelTab] = useState<'COMBINED' | 'TICKET' | 'ORDERBOOK'>('COMBINED');
 
   // Currency Converter states
   const [convAmount, setConvAmount] = useState<number>(10000);
@@ -49,7 +98,6 @@ export const MultiAssetHubPage: React.FC = () => {
   const [convLoading, setConvLoading] = useState<boolean>(false);
 
   // Order modal state
-  const [orderBookSymbol, setOrderBookSymbol] = useState<string>('EUR/USD');
   const [showVoiceDesk, setShowVoiceDesk] = useState<boolean>(false);
   const [orderState, setOrderState] = useState<{
     isOpen: boolean;
@@ -69,29 +117,50 @@ export const MultiAssetHubPage: React.FC = () => {
     orderType: 'MARKET',
   });
 
-  const loadAllData = async () => {
+  const { quotes: wsQuotes, history: wsHistory, isConnected: wsConnected } = useMarketWebSocket();
+
+  const loadAllData = useCallback(async () => {
     setLoading(true);
     try {
-      const [fxData, bondData, cmdData, allocData] = await Promise.all([
+      const [fxData, bondData, cmdData, allocData, summaryData, posData] = await Promise.all([
         multiAssetApi.getAllForexQuotes(),
         multiAssetApi.getAllBonds(),
         multiAssetApi.getAllCommodities(),
         multiAssetApi.getPortfolioAllocation(0).catch(() => null),
+        getPortfolioSummary().catch(() => null),
+        getPositions().catch(() => []),
       ]);
       setForexQuotes(fxData);
       setBonds(bondData);
       setCommodities(cmdData);
       setAllocation(allocData);
+      setPortfolioSummary(summaryData);
+      setPositions(posData);
     } catch (err: any) {
       toast.error('Erreur de chargement multi-actifs', err?.message || 'Connexion impossible');
     } finally {
       setLoading(false);
     }
-  };
+  }, [toast]);
 
   useEffect(() => {
     loadAllData();
-  }, []);
+    const timer = setInterval(async () => {
+      try {
+        const [fxData, bondData, cmdData] = await Promise.all([
+          multiAssetApi.getAllForexQuotes().catch(() => null),
+          multiAssetApi.getAllBonds().catch(() => null),
+          multiAssetApi.getAllCommodities().catch(() => null),
+        ]);
+        if (fxData) setForexQuotes(fxData);
+        if (bondData) setBonds(bondData);
+        if (cmdData) setCommodities(cmdData);
+      } catch {
+        // Silent background refresh
+      }
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [loadAllData]);
 
   // Run currency conversion
   const handleConvert = async () => {
@@ -138,11 +207,144 @@ export const MultiAssetHubPage: React.FC = () => {
     return true;
   }, []);
 
+  const allUnifiedAssets = useMemo<UnifiedMultiAssetItem[]>(() => {
+    const list: UnifiedMultiAssetItem[] = [];
+    forexQuotes.forEach((fx) => {
+      const dec = fx.pipSize < 0.001 ? 4 : 2;
+      const wsPrice = wsQuotes[fx.symbol]?.price;
+      const effectiveMid = wsPrice && wsPrice > 0 ? wsPrice : fx.midPrice;
+      const halfSpread = (fx.ask - fx.bid) / 2;
+      const info = getAssetDisplay(fx.symbol, fx.displayName);
+      list.push({
+        symbol: fx.symbol,
+        displayName: info.realName,
+        assetClass: 'FOREX',
+        price: effectiveMid,
+        bid: Number((effectiveMid - halfSpread).toFixed(5)),
+        ask: Number((effectiveMid + halfSpread).toFixed(5)),
+        changePct: fx.change24hPct,
+        sourceLabel: wsQuotes[fx.symbol] ? 'Interbancaire 24/5 Live' : 'Taux Interbancaire 24/5',
+        sessionLabel: fx.sessionStatus === 'OPEN' ? 'FOREX 24/5' : 'FERMÉ',
+        detailLabel: `Spread ${fx.spreadPips} pips · Pip $${fx.pipValueUsd.toFixed(2)}`,
+        decimals: dec,
+        prefix: '',
+        timestamp: wsQuotes[fx.symbol]?.ts || fx.timestamp,
+      });
+    });
+    commodities.forEach((c) => {
+      const wsPrice = wsQuotes[c.symbol]?.price;
+      const effectivePrice = wsPrice && wsPrice > 0 ? wsPrice : c.currentPrice;
+      const info = getAssetDisplay(c.symbol, c.displayName);
+      list.push({
+        symbol: c.symbol,
+        displayName: info.realName,
+        assetClass: 'COMMODITY',
+        price: effectivePrice,
+        bid: c.bid,
+        ask: c.ask,
+        changePct: c.change24hPct,
+        sourceLabel: 'Marché Matières Premières',
+        sessionLabel: 'CMDTY',
+        detailLabel: `${c.unit} · ${c.commodityGroup}`,
+        decimals: 2,
+        prefix: '$',
+        timestamp: wsQuotes[c.symbol]?.ts || c.timestamp,
+      });
+    });
+    bonds.forEach((b) => {
+      const wsPrice = wsQuotes[b.symbol]?.price;
+      const effectivePrice = wsPrice && wsPrice > 0 ? wsPrice : b.cleanPrice;
+      const info = getAssetDisplay(b.symbol, b.displayName);
+      list.push({
+        symbol: b.symbol,
+        displayName: info.realName,
+        assetClass: 'BOND',
+        price: effectivePrice,
+        bid: Number((effectivePrice - 0.05).toFixed(2)),
+        ask: Number((effectivePrice + 0.05).toFixed(2)),
+        changePct: b.change24hPct,
+        sourceLabel: 'Marché Obligataire',
+        sessionLabel: 'BOND',
+        detailLabel: `YTM ${b.yieldToMaturity.toFixed(2)}% · Dur ${b.modifiedDuration.toFixed(1)}a`,
+        decimals: 2,
+        prefix: '$',
+        timestamp: wsQuotes[b.symbol]?.ts || b.timestamp,
+      });
+    });
+    return list;
+  }, [forexQuotes, commodities, bonds, wsQuotes]);
+
+  const stripAssets = useMemo(() => {
+    if (activeTab === 'FOREX') return allUnifiedAssets.filter((a) => a.assetClass === 'FOREX');
+    if (activeTab === 'BOND') return allUnifiedAssets.filter((a) => a.assetClass === 'BOND');
+    if (activeTab === 'COMMODITY') return allUnifiedAssets.filter((a) => a.assetClass === 'COMMODITY');
+    return allUnifiedAssets;
+  }, [allUnifiedAssets, activeTab]);
+
+  const selectedAsset = useMemo(
+    () =>
+      allUnifiedAssets.find((a) => a.symbol === selectedSymbol) ||
+      stripAssets[0] ||
+      allUnifiedAssets[0] ||
+      null,
+    [allUnifiedAssets, stripAssets, selectedSymbol]
+  );
+
+  const effectiveSelectedSymbol = selectedAsset?.symbol || selectedSymbol;
+
+  const selectedLiveQuote = useMemo<LiveQuote | undefined>(() => {
+    const wsQ = wsQuotes[effectiveSelectedSymbol];
+    if (wsQ && wsQ.price > 0) return wsQ;
+    if (!selectedAsset) return undefined;
+    return {
+      symbol: selectedAsset.symbol,
+      price: selectedAsset.price,
+      ts: selectedAsset.timestamp || new Date().toISOString(),
+      source: selectedAsset.sourceLabel,
+      change: (selectedAsset.price * selectedAsset.changePct) / 100,
+      changePercent: selectedAsset.changePct,
+      flash: null,
+    };
+  }, [wsQuotes, effectiveSelectedSymbol, selectedAsset]);
+
+  const handleSelectAsset = (sym: string, scrollToChart = false) => {
+    setSelectedSymbol(sym);
+    if (scrollToChart && workstationRef.current) {
+      workstationRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleTabChange = (tabId: 'ALL' | 'FOREX' | 'BOND' | 'COMMODITY' | 'PORTFOLIO') => {
+    setActiveTab(tabId);
+    if (tabId === 'FOREX' && selectedAsset?.assetClass !== 'FOREX' && forexQuotes.length > 0) {
+      setSelectedSymbol(forexQuotes[0].symbol);
+    } else if (tabId === 'BOND' && selectedAsset?.assetClass !== 'BOND' && bonds.length > 0) {
+      setSelectedSymbol(bonds[0].symbol);
+    } else if (
+      tabId === 'COMMODITY' &&
+      selectedAsset?.assetClass !== 'COMMODITY' &&
+      commodities.length > 0
+    ) {
+      setSelectedSymbol(commodities[0].symbol);
+    }
+  };
+
+  const scrollStrip = (dir: 'left' | 'right') => {
+    if (stripScrollRef.current) {
+      stripScrollRef.current.scrollBy({ left: dir === 'right' ? 340 : -340, behavior: 'smooth' });
+    }
+  };
+
   return (
     <AppShell
       title="Marchés Multi-Actifs"
       section="Trading Multi-Classes"
-      badge="Forex • Bonds • Cmdty"
+      badge="Forex · Matières Premières · Obligations"
+      wsStatus={{
+        connected: wsConnected,
+        label: wsConnected ? 'MULTI-ACTIFS LIVE' : 'COURS DE RÉFÉRENCE',
+      }}
+      equityBadge={portfolioSummary?.equity}
       topbarActions={
         <button
           onClick={() => setShowVoiceDesk(true)}
@@ -216,7 +418,7 @@ export const MultiAssetHubPage: React.FC = () => {
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id as any)}
+                  onClick={() => handleTabChange(tab.id as any)}
                   className={`flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-all ${
                     isActive
                       ? 'bg-sky-500 text-white shadow-lg shadow-sky-500/25 ring-1 ring-sky-400'
@@ -267,6 +469,337 @@ export const MultiAssetHubPage: React.FC = () => {
           </div>
         ) : (
           <>
+            {/* ── TERMINAL GRAPHES TRADINGVIEW MULTI-ACTIFS (CHANDELIERS & LIGNE CONTINUE) ── */}
+            {activeTab !== 'PORTFOLIO' && allUnifiedAssets.length > 0 && (
+              <div ref={workstationRef} className="space-y-5">
+                {/* Watchlist Multi-Actifs Strip (Sélecteur Rapide) */}
+                <section className="workstation-panel rounded-xl overflow-hidden">
+                  <div className="px-4 py-2.5 border-b border-subtle flex items-center justify-between">
+                    <div className="flex items-center gap-2.5">
+                      <LivePulseDot color="emerald" active={true} />
+                      <h2 className="text-xs font-semibold text-white uppercase tracking-wider">
+                        Watchlist Multi-Actifs (Forex · Matières Premières · Obligations)
+                      </h2>
+                      <span className="text-[11px] text-slate-400 font-mono tabular-nums">
+                        {stripAssets.length} actifs
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => scrollStrip('left')}
+                        className="p-1.5 rounded-lg bg-[#070B14] border border-subtle hover:border-strong text-slate-400 hover:text-white transition"
+                        aria-label="Défiler à gauche"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => scrollStrip('right')}
+                        className="p-1.5 rounded-lg bg-[#070B14] border border-subtle hover:border-strong text-slate-400 hover:text-white transition"
+                        aria-label="Défiler à droite"
+                      >
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    ref={stripScrollRef}
+                    className="flex gap-3 overflow-x-auto p-3.5"
+                    style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' } as CSSProperties}
+                  >
+                    {stripAssets.map((asset) => {
+                      const isSel = effectiveSelectedSymbol === asset.symbol;
+                      const isUp = asset.changePct >= 0;
+                      const badgeCls =
+                        asset.assetClass === 'FOREX'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25'
+                          : asset.assetClass === 'BOND'
+                          ? 'bg-indigo-500/15 text-indigo-300 border-indigo-500/25'
+                          : 'bg-pink-500/15 text-pink-300 border-pink-500/25';
+
+                      const info = getAssetDisplay(asset.symbol, asset.displayName);
+                      return (
+                        <div
+                          key={asset.symbol}
+                          onClick={() => handleSelectAsset(asset.symbol)}
+                          className={`flex-shrink-0 w-52 border rounded-xl p-3 cursor-pointer transition-all duration-200 select-none ${
+                            isSel
+                              ? 'bg-[#142035] border-sky-400/80 shadow-[0_0_20px_rgba(56,189,248,0.28)] ring-1 ring-sky-400/50 scale-[1.01]'
+                              : 'bg-[#101A2B]/90 border-subtle hover:border-sky-500/40 hover:bg-[#132035]'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-1.5 mb-2">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <AssetLogo symbol={asset.symbol} size="md" />
+                              <div className="min-w-0">
+                                <div
+                                  className={`text-xs font-bold truncate leading-tight ${
+                                    isSel ? 'text-sky-300' : 'text-white'
+                                  }`}
+                                  title={`${info.realName} (${info.displaySymbol})`}
+                                >
+                                  {info.shortName}
+                                </div>
+                                <div className="text-[10px] font-mono text-slate-400 truncate">
+                                  {info.displaySymbol}
+                                </div>
+                              </div>
+                            </div>
+                            <span className={`text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded border shrink-0 ${badgeCls}`}>
+                              {asset.sessionLabel}
+                            </span>
+                          </div>
+
+                          <div className="flex items-baseline justify-between gap-2">
+                            <div className="text-sm font-bold font-mono tabular-nums text-white">
+                              {asset.prefix}
+                              {asset.price.toFixed(asset.decimals)}
+                            </div>
+                            <div
+                              className={`text-[10px] font-mono tabular-nums font-semibold flex items-center gap-0.5 ${
+                                isUp ? 'text-emerald-400' : 'text-rose-400'
+                              }`}
+                            >
+                              {isUp ? (
+                                <TrendingUp className="w-2.5 h-2.5" />
+                              ) : (
+                                <TrendingDown className="w-2.5 h-2.5" />
+                              )}
+                              {isUp ? '+' : ''}
+                              {asset.changePct.toFixed(2)}%
+                            </div>
+                          </div>
+
+                          <div className="mt-1.5 text-[10px] text-slate-400 truncate">
+                            {asset.displayName}
+                          </div>
+
+                          <div className="mt-2.5 flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectAsset(asset.symbol);
+                                handleOpenOrder(asset.symbol, 'BUY', asset.ask);
+                              }}
+                              className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 transition"
+                            >
+                              <ShoppingCart className="w-2.5 h-2.5" /> Buy
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSelectAsset(asset.symbol);
+                                handleOpenOrder(asset.symbol, 'SELL', asset.bid);
+                              }}
+                              className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[10px] font-bold bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500 hover:text-white transition"
+                            >
+                              <Minus className="w-2.5 h-2.5" /> Sell
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+
+                {/* Grille Workstation TradingView + Ticket d'Exécution & Carnet L2 */}
+                <section className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  <div className="lg:col-span-8 flex flex-col gap-5">
+                    <TradingViewChart
+                      symbol={effectiveSelectedSymbol}
+                      currentQuote={selectedLiveQuote}
+                      points={wsHistory[effectiveSelectedSymbol] || []}
+                      onBuy={() =>
+                        handleOpenOrder(
+                          effectiveSelectedSymbol,
+                          'BUY',
+                          selectedAsset?.ask ?? selectedAsset?.price ?? 0
+                        )
+                      }
+                      onSell={() =>
+                        handleOpenOrder(
+                          effectiveSelectedSymbol,
+                          'SELL',
+                          selectedAsset?.bid ?? selectedAsset?.price ?? 0
+                        )
+                      }
+                      watchlist={stripAssets.map((a) => a.symbol)}
+                      onSelectSymbol={(sym) => handleSelectAsset(sym)}
+                      portfolioCash={portfolioSummary?.cash ?? null}
+                      positions={positions}
+                      onOrderExecuted={loadAllData}
+                      feedLabel={
+                        selectedAsset?.assetClass === 'FOREX'
+                          ? 'FOREX INTERBANCAIRE LIVE'
+                          : 'MARCHÉ LIVE MULTI-ACTIFS'
+                      }
+                    />
+                  </div>
+
+                  {/* Colonne droite : Mode Selector + Ticket d'Exécution + Carnet d'Ordres L2 */}
+                  <div className="lg:col-span-4 flex flex-col gap-5">
+                    <div className="flex items-center gap-1 p-1 bg-[#070B14] rounded-xl border border-subtle">
+                      <button
+                        type="button"
+                        onClick={() => setRightPanelTab('COMBINED')}
+                        className={`flex-1 py-1.5 px-2 text-[11px] font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
+                          rightPanelTab === 'COMBINED'
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <SlidersHorizontal className="w-3 h-3" /> Combiné
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightPanelTab('TICKET')}
+                        className={`flex-1 py-1.5 px-2 text-[11px] font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
+                          rightPanelTab === 'TICKET'
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Zap className="w-3 h-3" /> Ticket
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightPanelTab('ORDERBOOK')}
+                        className={`flex-1 py-1.5 px-2 text-[11px] font-bold rounded-lg transition flex items-center justify-center gap-1.5 ${
+                          rightPanelTab === 'ORDERBOOK'
+                            ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 shadow-sm'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Layers className="w-3 h-3" /> Carnet L2
+                      </button>
+                    </div>
+
+                    {selectedAsset && (rightPanelTab === 'COMBINED' || rightPanelTab === 'TICKET') && (
+                      <div className="workstation-panel rounded-xl p-4">
+                        <div className="flex items-start justify-between gap-2 pb-3 border-b border-subtle">
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <AssetLogo symbol={selectedAsset.symbol} size="lg" />
+                            <div className="min-w-0">
+                              <span className="text-[10px] font-semibold uppercase tracking-wider text-sky-400">
+                                Ticket Multi-Actifs
+                              </span>
+                              <div className="text-base font-bold text-white mt-0.5 leading-tight truncate">
+                                {getAssetDisplay(selectedAsset.symbol, selectedAsset.displayName).realName}
+                              </div>
+                              <div className="text-[11px] font-mono text-sky-300 font-semibold truncate">
+                                {getAssetDisplay(selectedAsset.symbol).displaySymbol}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-1 rounded-md bg-sky-500/15 text-sky-300 border border-sky-500/25 shrink-0">
+                            {selectedAsset.sessionLabel}
+                          </span>
+                        </div>
+
+                        <div className="py-3 grid grid-cols-2 gap-y-2 text-xs font-mono tabular-nums">
+                          <span className="text-slate-400">Cours de référence</span>
+                          <span className="text-right font-bold">
+                            <AnimatedPriceIndicator
+                              value={selectedAsset.price}
+                              showTrendBadge
+                              formatValue={(val) =>
+                                `${selectedAsset.prefix}${val.toFixed(selectedAsset.decimals)}`
+                              }
+                              className="text-white"
+                            />
+                          </span>
+                          <span className="text-slate-400">Bid (Vente) / Ask (Achat)</span>
+                          <span className="text-right text-slate-200">
+                            <span className="text-rose-300">
+                              {selectedAsset.prefix}
+                              {selectedAsset.bid.toFixed(selectedAsset.decimals)}
+                            </span>
+                            {' / '}
+                            <span className="text-emerald-300">
+                              {selectedAsset.prefix}
+                              {selectedAsset.ask.toFixed(selectedAsset.decimals)}
+                            </span>
+                          </span>
+                          <span className="text-slate-400">Variation 24h</span>
+                          <span
+                            className={`text-right font-semibold ${
+                              selectedAsset.changePct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }`}
+                          >
+                            {selectedAsset.changePct >= 0 ? '+' : ''}
+                            {selectedAsset.changePct.toFixed(2)}%
+                          </span>
+                          <span className="text-slate-400">Convention</span>
+                          <span className="text-right text-slate-300 truncate" title={selectedAsset.detailLabel}>
+                            {selectedAsset.detailLabel}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-subtle">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenOrder(selectedAsset.symbol, 'BUY', selectedAsset.ask)
+                            }
+                            className="py-2.5 rounded-xl text-xs font-bold btn-bullish text-slate-950 transition-all active:scale-[0.98]"
+                          >
+                            BUY ({selectedAsset.prefix}
+                            {selectedAsset.ask.toFixed(selectedAsset.decimals)})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenOrder(selectedAsset.symbol, 'SELL', selectedAsset.bid)
+                            }
+                            className="py-2.5 rounded-xl text-xs font-bold btn-bearish text-white transition-all active:scale-[0.98]"
+                          >
+                            SELL ({selectedAsset.prefix}
+                            {selectedAsset.bid.toFixed(selectedAsset.decimals)})
+                          </button>
+                        </div>
+
+                        <div className="mt-2.5 pt-2 border-t border-subtle/50 flex items-center justify-between text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleOpenOrder(
+                                selectedAsset.symbol,
+                                'BUY',
+                                selectedAsset.price,
+                                'LIMIT',
+                                selectedAsset.price
+                              )
+                            }
+                            className="text-sky-400 hover:text-sky-300 hover:underline font-mono text-xs font-semibold"
+                          >
+                            + Ordre Limite (Carnet L2)
+                          </button>
+                          <span className="text-[10px] text-slate-500 truncate max-w-[140px]">
+                            {selectedAsset.sourceLabel}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {(rightPanelTab === 'COMBINED' || rightPanelTab === 'ORDERBOOK') && (
+                      <OrderBookWidget
+                        symbol={effectiveSelectedSymbol}
+                        currentPrice={selectedAsset?.price ?? null}
+                        compact={rightPanelTab === 'COMBINED'}
+                        onSelectPrice={(price, side) => {
+                          handleOpenOrder(effectiveSelectedSymbol, side, price, 'LIMIT', price);
+                        }}
+                      />
+                    )}
+                  </div>
+                </section>
+              </div>
+            )}
+
             {/* ── CONVERTISSEUR DEVISES EN DIRECT (BCE) ───────────────────────── */}
         <div className="rounded-2xl border border-slate-800 bg-[#0B1220]/90 p-5 shadow-xl backdrop-blur-sm">
           <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
@@ -362,22 +895,34 @@ export const MultiAssetHubPage: React.FC = () => {
             </div>
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-              {forexQuotes.map(fx => (
+              {forexQuotes.map(fx => {
+                const isSelectedFx = effectiveSelectedSymbol === fx.symbol;
+                return (
                 <div
                   key={fx.symbol}
-                  className="group relative overflow-hidden rounded-2xl border border-slate-800/90 bg-[#0B1220] p-4 transition-all hover:border-sky-500/40 hover:shadow-xl hover:shadow-sky-500/5"
+                  onClick={() => handleSelectAsset(fx.symbol, true)}
+                  className={`group relative overflow-hidden rounded-2xl border p-4 cursor-pointer transition-all ${
+                    isSelectedFx
+                      ? 'border-sky-400/80 bg-[#131F36] shadow-[0_0_24px_rgba(56,189,248,0.25)] ring-1 ring-sky-400/40'
+                      : 'border-slate-800/90 bg-[#0B1220] hover:border-sky-500/40 hover:shadow-xl hover:shadow-sky-500/5'
+                  }`}
                 >
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-base font-bold text-white group-hover:text-sky-300">
-                          {fx.symbol}
-                        </span>
-                        <span className="rounded-md border border-slate-700 bg-slate-800/60 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                          {fx.spreadPips} pips
-                        </span>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <AssetLogo symbol={fx.symbol} size="md" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white group-hover:text-sky-300 truncate">
+                          {getAssetDisplay(fx.symbol, fx.displayName).realName}
+                        </div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="font-mono text-[11px] font-semibold text-sky-300">
+                            {getAssetDisplay(fx.symbol).displaySymbol}
+                          </span>
+                          <span className="rounded-md border border-slate-700 bg-slate-800/60 px-1.5 py-0.2 text-[9px] font-semibold text-slate-300">
+                            {fx.spreadPips} pips
+                          </span>
+                        </div>
                       </div>
-                      <p className="text-[11px] text-slate-400 truncate max-w-[160px]">{fx.displayName}</p>
                     </div>
 
                     <div className="text-right">
@@ -398,7 +943,11 @@ export const MultiAssetHubPage: React.FC = () => {
                   {/* Bid & Ask Execution Buttons */}
                   <div className="mt-4 grid grid-cols-2 gap-2">
                     <button
-                      onClick={() => handleOpenOrder(fx.symbol, 'SELL', fx.bid)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectAsset(fx.symbol);
+                        handleOpenOrder(fx.symbol, 'SELL', fx.bid);
+                      }}
                       className="group/btn flex flex-col items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 py-2 transition-all hover:bg-rose-500 hover:text-white"
                     >
                       <span className="text-[10px] font-bold text-rose-400 group-hover/btn:text-white">VENTE (BID)</span>
@@ -408,7 +957,11 @@ export const MultiAssetHubPage: React.FC = () => {
                     </button>
 
                     <button
-                      onClick={() => handleOpenOrder(fx.symbol, 'BUY', fx.ask)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleSelectAsset(fx.symbol);
+                        handleOpenOrder(fx.symbol, 'BUY', fx.ask);
+                      }}
                       className="group/btn flex flex-col items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-2 transition-all hover:bg-emerald-500 hover:text-white"
                     >
                       <span className="text-[10px] font-bold text-emerald-400 group-hover/btn:text-white">ACHAT (ASK)</span>
@@ -421,66 +974,17 @@ export const MultiAssetHubPage: React.FC = () => {
                   {/* Pip value & Session metadata */}
                   <div className="mt-3 flex items-center justify-between border-t border-slate-800/80 pt-2.5 text-[10px] text-slate-400">
                     <span>Valeur pip : <strong className="text-slate-200">${fx.pipValueUsd.toFixed(2)}</strong></span>
-                    <span className="flex items-center gap-1">
-                      <span className={`h-1.5 w-1.5 rounded-full ${fx.sessionStatus === 'OPEN' ? 'bg-emerald-400' : 'bg-slate-500'}`} />
-                      {fx.sessionStatus === 'OPEN' ? '24/5 Actif' : 'Marché fermé'}
+                    <span className="flex items-center gap-1 text-sky-400 font-semibold">
+                      <BarChart2 className="h-3 w-3" />
+                      {isSelectedFx ? 'Courbe active' : 'Voir courbe'}
                     </span>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
-
-        {/* ── CARNET D'ORDRES LEVEL 2 & CARTE DE PROFONDEUR ─────────────── */}
-        <div className="rounded-2xl border border-slate-800 bg-[#0B1220]/95 p-5 shadow-2xl">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800">
-              <div className="flex items-center gap-2.5">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
-                  <Layers className="h-4 w-4" />
-                </span>
-                <div>
-                  <h2 className="text-base font-bold text-white flex items-center gap-2">
-                    Carnet d'Ordres Level 2 & Profondeur du Marché (Market Depth)
-                    <span className="rounded bg-sky-500/20 px-2 py-0.5 text-[10px] font-bold text-sky-300 border border-sky-500/30">
-                      L2 Live Engine
-                    </span>
-                  </h2>
-                  <p className="text-xs text-slate-400">
-                    Visualisation dynamique des offres (Asks) et demandes (Bids) avec passage direct d'ordres au marché ou à cours limité.
-                  </p>
-                </div>
-              </div>
-
-              {/* Sélecteur d'actif pour le carnet */}
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-slate-400">Actif surveillé :</span>
-                <select
-                  value={orderBookSymbol}
-                  onChange={(e) => setOrderBookSymbol(e.target.value)}
-                  className="rounded-xl border border-slate-800 bg-[#070B14] px-3 py-1.5 font-mono text-xs font-bold text-sky-400 focus:outline-none"
-                >
-                  <option value="EUR/USD">EUR/USD (Forex Major)</option>
-                  <option value="GBP/USD">GBP/USD (Forex Cable)</option>
-                  <option value="USD/JPY">USD/JPY (Forex Yen)</option>
-                  <option value="USD/CHF">USD/CHF (Forex Swiss)</option>
-                  <option value="XAU/USD">XAU/USD (Or Spot)</option>
-                  <option value="BRENT">BRENT (Pétrole Brut)</option>
-                  <option value="OAT-10Y">OAT-10Y (Obligation France)</option>
-                  <option value="BUND-10Y">BUND-10Y (Obligation Allemagne)</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="mt-4">
-              <OrderBookWidget
-                symbol={orderBookSymbol}
-                onSelectPrice={(price, side) => {
-                  handleOpenOrder(orderBookSymbol, side, price, 'LIMIT', price);
-                }}
-              />
-            </div>
-          </div>
 
         {/* ── SECTION 2 : FIXED INCOME / OBLIGATIONS ──────────────────────── */}
         {(activeTab === 'ALL' || activeTab === 'BOND') && (
@@ -513,15 +1017,28 @@ export const MultiAssetHubPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-mono">
-                  {bonds.map(b => (
-                    <tr key={b.symbol} className="transition-colors hover:bg-slate-800/30">
+                  {bonds.map(b => {
+                    const isSelectedBond = effectiveSelectedSymbol === b.symbol;
+                    return (
+                    <tr
+                      key={b.symbol}
+                      onClick={() => handleSelectAsset(b.symbol, true)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelectedBond ? 'bg-sky-500/10' : 'hover:bg-slate-800/30'
+                      }`}
+                    >
                       <td className="px-4 py-3 font-sans">
-                        <div className="flex items-center gap-2">
-                          <span className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 font-mono text-xs font-bold text-indigo-400">
-                            {b.symbol}
-                          </span>
+                        <div className="flex items-center gap-2.5">
+                          <AssetLogo symbol={b.symbol} size="md" />
                           <div>
-                            <div className="font-semibold text-white">{b.displayName}</div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-white">
+                                {getAssetDisplay(b.symbol, b.displayName).realName}
+                              </span>
+                              <span className="rounded-md border border-indigo-500/30 bg-indigo-500/10 px-1.5 py-0.5 font-mono text-[10px] font-bold text-indigo-400">
+                                {getAssetDisplay(b.symbol).displaySymbol}
+                              </span>
+                            </div>
                             <div className="text-[10px] text-slate-400">{b.issuerName}</div>
                           </div>
                         </div>
@@ -559,15 +1076,38 @@ export const MultiAssetHubPage: React.FC = () => {
                       </td>
 
                       <td className="px-4 py-3 text-center font-sans">
-                        <button
-                          onClick={() => handleOpenOrder(b.symbol, 'BUY', b.cleanPrice)}
-                          className="rounded-xl border border-indigo-500/40 bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-300 transition-all hover:bg-indigo-500 hover:text-white"
-                        >
-                          Passer Ordre
-                        </button>
+                        <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSelectAsset(b.symbol, true);
+                            }}
+                            className={`rounded-xl border px-2.5 py-1.5 text-xs font-semibold transition-all flex items-center gap-1 ${
+                              isSelectedBond
+                                ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                                : 'border-slate-700 bg-[#070B14] text-slate-300 hover:border-sky-500/50 hover:text-sky-300'
+                            }`}
+                          >
+                            <BarChart2 className="w-3.5 h-3.5" />
+                            Courbe
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleSelectAsset(b.symbol);
+                              handleOpenOrder(b.symbol, 'BUY', b.cleanPrice);
+                            }}
+                            className="rounded-xl border border-indigo-500/40 bg-indigo-500/20 px-3 py-1.5 text-xs font-semibold text-indigo-300 transition-all hover:bg-indigo-500 hover:text-white"
+                          >
+                            Ordre
+                          </button>
+                        </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -600,19 +1140,41 @@ export const MultiAssetHubPage: React.FC = () => {
                     ? 'border-cyan-500/30 text-cyan-400 bg-cyan-500/10'
                     : 'border-emerald-500/30 text-emerald-400 bg-emerald-500/10';
 
+                const isSelectedCmd = effectiveSelectedSymbol === c.symbol;
+
                 return (
                   <div
                     key={c.symbol}
-                    className="group flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0B1220] p-4 transition-all hover:border-pink-500/40 hover:shadow-xl"
+                    onClick={() => handleSelectAsset(c.symbol, true)}
+                    className={`group flex flex-col justify-between rounded-2xl border p-4 cursor-pointer transition-all ${
+                      isSelectedCmd
+                        ? 'border-sky-400/80 bg-[#131F36] shadow-[0_0_24px_rgba(56,189,248,0.25)] ring-1 ring-sky-400/40'
+                        : 'border-slate-800 bg-[#0B1220] hover:border-pink-500/40 hover:shadow-xl'
+                    }`}
                   >
                     <div>
                       <div className="flex items-start justify-between">
                         <div>
-                          <span className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${groupColor}`}>
-                            {c.commodityGroup}
-                          </span>
-                          <h3 className="mt-2 font-mono text-base font-bold text-white">{c.symbol}</h3>
-                          <p className="text-xs text-slate-300 font-medium">{c.displayName}</p>
+                          <div className="flex items-center gap-2">
+                            <span className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-bold ${groupColor}`}>
+                              {c.commodityGroup}
+                            </span>
+                            <span className="text-[10px] text-sky-400 font-semibold flex items-center gap-1">
+                              <BarChart2 className="h-3 w-3" />
+                              {isSelectedCmd ? 'Actif' : 'Courbe'}
+                            </span>
+                          </div>
+                          <div className="mt-2 flex items-center gap-2.5">
+                            <AssetLogo symbol={c.symbol} size="md" />
+                            <div className="min-w-0">
+                              <h3 className="text-sm font-bold text-white leading-tight truncate">
+                                {getAssetDisplay(c.symbol, c.displayName).realName}
+                              </h3>
+                              <span className="font-mono text-[11px] font-semibold text-sky-300">
+                                {getAssetDisplay(c.symbol).displaySymbol}
+                              </span>
+                            </div>
+                          </div>
                         </div>
 
                         <div className="text-right">
@@ -636,13 +1198,21 @@ export const MultiAssetHubPage: React.FC = () => {
 
                     <div className="mt-4 flex items-center gap-2 border-t border-slate-800/80 pt-3">
                       <button
-                        onClick={() => handleOpenOrder(c.symbol, 'SELL', c.bid)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectAsset(c.symbol);
+                          handleOpenOrder(c.symbol, 'SELL', c.bid);
+                        }}
                         className="flex-1 rounded-xl border border-rose-500/30 bg-rose-500/10 py-1.5 text-center font-mono text-xs font-bold text-rose-300 transition-all hover:bg-rose-500 hover:text-white"
                       >
                         Vendre ${c.bid.toFixed(2)}
                       </button>
                       <button
-                        onClick={() => handleOpenOrder(c.symbol, 'BUY', c.ask)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectAsset(c.symbol);
+                          handleOpenOrder(c.symbol, 'BUY', c.ask);
+                        }}
                         className="flex-1 rounded-xl border border-emerald-500/30 bg-emerald-500/10 py-1.5 text-center font-mono text-xs font-bold text-emerald-300 transition-all hover:bg-emerald-500 hover:text-white"
                       >
                         Acheter ${c.ask.toFixed(2)}
@@ -656,9 +1226,9 @@ export const MultiAssetHubPage: React.FC = () => {
         )}
 
         {/* ── SECTION 4 : ALLOCATION MULTI-ACTIFS & RISQUE ─────────────────── */}
-        {(activeTab === 'ALL' || activeTab === 'PORTFOLIO') && allocation && (
+        {(activeTab === 'ALL' || activeTab === 'PORTFOLIO') && (
           <div className="space-y-4">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-500/20 text-sky-400">
                   <PieChartIcon className="h-4 w-4" />
@@ -666,108 +1236,52 @@ export const MultiAssetHubPage: React.FC = () => {
                 <h2 className="text-lg font-bold text-white">Allocation & Diversification Multi-Actifs</h2>
               </div>
               <span className="text-xs text-slate-400">
-                Pondération en temps réel à travers les 5 classes d'actifs et les liquidités
+                Liquidités, Actions par domaine (Tech, Finance...), Matières Premières, Forex & Obligations
               </span>
             </div>
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-              {/* Summary & Commentary Card */}
-              <div className="rounded-2xl border border-slate-800 bg-[#0B1220] p-5 shadow-xl flex flex-col justify-between">
-                <div>
-                  <h3 className="text-sm font-semibold text-white">Santé de la Diversification</h3>
-                  <div className="mt-3 flex items-center gap-2.5">
-                    <span
-                      className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-                        allocation.isDiversified ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
-                      }`}
-                    >
-                      {allocation.isDiversified ? <ShieldCheck className="h-6 w-6" /> : <AlertTriangle className="h-6 w-6" />}
-                    </span>
-                    <div>
-                      <div className="text-base font-bold text-white">
-                        {allocation.isDiversified ? 'Portefeuille Bien Diversifié' : 'Diversification Partielle'}
-                      </div>
-                      <div className="text-xs text-slate-400">
-                        {allocation.isDiversified ? 'Conforme aux limites institutionnelles' : 'Concentration sectorielle élevée'}
-                      </div>
+            {allocation && (
+              <div className="rounded-2xl border border-slate-800 bg-[#0B1220] p-4 sm:p-5 shadow-xl flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="flex items-center gap-3">
+                  <span
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl shrink-0 ${
+                      allocation.isDiversified ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-400'
+                    }`}
+                  >
+                    {allocation.isDiversified ? <ShieldCheck className="h-6 w-6" /> : <AlertTriangle className="h-6 w-6" />}
+                  </span>
+                  <div>
+                    <div className="text-sm font-bold text-white">
+                      {allocation.isDiversified ? 'Portefeuille Bien Diversifié' : 'Diversification Partielle'}
                     </div>
-                  </div>
-
-                  <p className="mt-4 rounded-xl border border-slate-800 bg-[#070B14] p-3 text-xs leading-relaxed text-slate-300">
-                    {allocation.riskCommentary}
-                  </p>
-
-                  {allocation.concentrationAlerts && allocation.concentrationAlerts.length > 0 && (
-                    <div className="mt-3 space-y-1.5">
-                      {allocation.concentrationAlerts.map((alert, idx) => (
-                        <div key={idx} className="flex items-center gap-2 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg p-2">
-                          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
-                          <span>{alert}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                <div className="mt-6 border-t border-slate-800 pt-4">
-                  <div className="flex justify-between text-xs text-slate-400">
-                    <span>Valeur Totale Portefeuille :</span>
-                    <span className="font-mono font-bold text-white">${allocation.totalPortfolioValue.toLocaleString()}</span>
-                  </div>
-                  <div className="mt-1.5 flex justify-between text-xs text-slate-400">
-                    <span>Liquidités Disponibles (Cash) :</span>
-                    <span className="font-mono font-bold text-emerald-400">
-                      ${allocation.cashBalance.toLocaleString()} ({allocation.cashWeightPct.toFixed(1)}%)
+                    <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">
+                      {allocation.riskCommentary}
+                    </p>
+                    <span className="inline-block text-[11px] text-slate-400 mt-0.5">
+                      {allocation.isDiversified ? 'Conforme aux limites institutionnelles' : 'Concentration sectorielle élevée'}
                     </span>
                   </div>
                 </div>
-              </div>
 
-              {/* Slices & Asset Classes Table */}
-              <div className="lg:col-span-2 rounded-2xl border border-slate-800 bg-[#0B1220] p-5 shadow-xl">
-                <h3 className="text-sm font-semibold text-white mb-3">Répartition par Classe d'Actif</h3>
-
-                {/* Progress Allocation Bar */}
-                <div className="mb-4 flex h-3.5 w-full overflow-hidden rounded-full bg-slate-800/80 p-0.5">
-                  {allocation.slices.map(slice => {
-                    if (slice.weightPct <= 0) return null;
-                    return (
-                      <div
-                        key={slice.assetClass}
-                        style={{ width: `${slice.weightPct}%`, backgroundColor: slice.colorCode }}
-                        className="h-full first:rounded-l-full last:rounded-r-full transition-all"
-                        title={`${slice.label}: ${slice.weightPct}%`}
-                      />
-                    );
-                  })}
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {allocation.slices.map(slice => (
-                    <div
-                      key={slice.assetClass}
-                      className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-[#070B14]/60 p-3"
-                    >
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="h-3 w-3 rounded-full flex-shrink-0"
-                          style={{ backgroundColor: slice.colorCode }}
-                        />
-                        <div>
-                          <div className="text-xs font-semibold text-white">{slice.label}</div>
-                          <div className="text-[10px] text-slate-400">{slice.positionsCount} position(s) ouverte(s)</div>
-                        </div>
+                {allocation.concentrationAlerts && allocation.concentrationAlerts.length > 0 && (
+                  <div className="flex flex-col gap-1.5 lg:max-w-md">
+                    {allocation.concentrationAlerts.map((alert, idx) => (
+                      <div key={idx} className="flex items-center gap-2 text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-1.5">
+                        <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" />
+                        <span>{alert}</span>
                       </div>
-
-                      <div className="text-right font-mono">
-                        <div className="text-xs font-bold text-white">${slice.marketValue.toLocaleString()}</div>
-                        <div className="text-[11px] font-semibold text-sky-400">{slice.weightPct.toFixed(1)}%</div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
+            )}
+
+            <PortfolioDiversificationChart
+              summary={portfolioSummary}
+              positions={positions}
+              onSelectSymbol={(sym, price) => handleOpenOrder(sym, 'BUY', price ?? 100)}
+              compactHeader
+            />
           </div>
         )}
           </>
@@ -787,10 +1301,14 @@ export const MultiAssetHubPage: React.FC = () => {
             initialTakeProfit={orderState.takeProfit || null}
             sessionId={0}
             onClose={() => setOrderState(prev => ({ ...prev, isOpen: false }))}
-            onFilled={() => {
+            onFilled={(fill) => {
               loadAllData();
               setOrderState(prev => ({ ...prev, isOpen: false }));
-              toast.success('Ordre exécuté', `Ordre sur ${orderState.symbol} exécuté avec succès.`);
+              if (fill?.status === 'PENDING') {
+                notifyPendingOrdersUpdated();
+              } else {
+                toast.success('Ordre exécuté', `Ordre sur ${orderState.symbol} exécuté avec succès.`);
+              }
             }}
           />
         )}

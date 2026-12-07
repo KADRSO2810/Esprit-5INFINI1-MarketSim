@@ -6,17 +6,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import RandomForestRegressor
+from sklearn.ensemble import (
+    ExtraTreesRegressor,
+    GradientBoostingRegressor,
+    RandomForestRegressor,
+)
+from sklearn.linear_model import ElasticNet, Ridge
 from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
 from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 import joblib
 
-from explainer import compute_xai
+from explainer import compute_xai, extract_feature_importances
 
 app = FastAPI(
     title="Market Simulator AI Stress Testing Service",
     description="Stateless ML & Explainable AI (XAI) microservice for bank stress testing.",
-    version="2.0.0"
+    version="2.1.0"
 )
 
 app.add_middleware(
@@ -26,6 +33,83 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ── Supported ML Regressors Factory ───────────────────────────────────────────
+
+MODEL_TYPE_ALIASES: Dict[str, str] = {
+    "RANDOM_FOREST": "RANDOM_FOREST",
+    "RANDOMFOREST": "RANDOM_FOREST",
+    "RF": "RANDOM_FOREST",
+    "GRADIENT_BOOSTING": "GRADIENT_BOOSTING",
+    "GRADIENTBOOSTING": "GRADIENT_BOOSTING",
+    "GBR": "GRADIENT_BOOSTING",
+    "GBM": "GRADIENT_BOOSTING",
+    "RIDGE": "RIDGE",
+    "RIDGE_REGRESSION": "RIDGE",
+    "LINEAR": "RIDGE",
+    "LINEAR_REGRESSION": "RIDGE",
+    "EXTRA_TREES": "EXTRA_TREES",
+    "EXTRATREES": "EXTRA_TREES",
+    "ELASTIC_NET": "ELASTIC_NET",
+    "ELASTICNET": "ELASTIC_NET",
+}
+
+
+def normalize_model_type(raw_model_type: Optional[str]) -> str:
+    key = (raw_model_type or "RANDOM_FOREST").strip().upper().replace("-", "_").replace(" ", "_")
+    normalized = MODEL_TYPE_ALIASES.get(key)
+    if not normalized:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"Algorithme ML non supporté : '{raw_model_type}'. "
+                "Algorithmes supportés : RANDOM_FOREST, GRADIENT_BOOSTING, RIDGE, EXTRA_TREES, ELASTIC_NET."
+            ),
+        )
+    return normalized
+
+
+def build_regressor(model_type: str):
+    """Instantiates the exact scikit-learn estimator requested by the user."""
+    if model_type == "RANDOM_FOREST":
+        return RandomForestRegressor(
+            n_estimators=150,
+            max_depth=8,
+            min_samples_leaf=2,
+            random_state=42,
+            n_jobs=-1,
+        )
+    if model_type == "GRADIENT_BOOSTING":
+        return GradientBoostingRegressor(
+            n_estimators=150,
+            learning_rate=0.06,
+            max_depth=3,
+            subsample=0.85,
+            random_state=42,
+        )
+    if model_type == "RIDGE":
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("regressor", Ridge(alpha=1.0, random_state=42)),
+        ])
+    if model_type == "EXTRA_TREES":
+        return ExtraTreesRegressor(
+            n_estimators=150,
+            max_depth=8,
+            min_samples_leaf=2,
+            random_state=42,
+            n_jobs=-1,
+        )
+    if model_type == "ELASTIC_NET":
+        return Pipeline([
+            ("scaler", StandardScaler()),
+            ("regressor", ElasticNet(alpha=0.1, l1_ratio=0.5, max_iter=5000, random_state=42)),
+        ])
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail=f"Algorithme ML non supporté : '{model_type}'.",
+    )
+
 
 # ── Pydantic Request / Response DTOs ──────────────────────────────────────────
 
@@ -47,6 +131,7 @@ class FeatureImportanceItem(BaseModel):
 
 class TrainResponse(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
+    model_type: str = Field(default="RANDOM_FOREST", alias="modelType")
     model_artifact_b64: str = Field(alias="modelArtifactB64")
     metrics: Dict[str, float]
     feature_importance: List[FeatureImportanceItem] = Field(alias="featureImportance")
@@ -85,7 +170,13 @@ class ExplainRequest(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "UP", "service": "ai-stress-testing", "stateless": True, "version": "2.0.0"}
+    return {
+        "status": "UP",
+        "service": "ai-stress-testing",
+        "stateless": True,
+        "version": "2.1.0",
+        "supported_models": ["RANDOM_FOREST", "GRADIENT_BOOSTING", "RIDGE", "EXTRA_TREES", "ELASTIC_NET"],
+    }
 
 @app.post("/train", response_model=TrainResponse)
 def train_model(req: TrainRequest):
@@ -99,6 +190,8 @@ def train_model(req: TrainRequest):
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Aucune feature spécifiée pour l'entraînement."
         )
+
+    normalized_model_type = normalize_model_type(req.model_type)
 
     # 1. Build DataFrame
     rows_data = []
@@ -117,12 +210,12 @@ def train_model(req: TrainRequest):
     else:
         X_train, X_test, y_train, y_test = X_df, X_df, y, y
 
-    # 3. Fit RandomForestRegressor
-    model = RandomForestRegressor(n_estimators=100, max_depth=8, random_state=42)
-    model.fit(X_train, y_train)
+    # 3. Fit requested estimator on training split
+    eval_model = build_regressor(normalized_model_type)
+    eval_model.fit(X_train, y_train)
 
-    # 4. Evaluate metrics
-    y_pred = model.predict(X_test)
+    # 4. Evaluate out-of-sample metrics
+    y_pred = eval_model.predict(X_test)
     mae = float(mean_absolute_error(y_test, y_pred))
     mse = float(mean_squared_error(y_test, y_pred))
     rmse = float(np.sqrt(mse))
@@ -131,29 +224,31 @@ def train_model(req: TrainRequest):
     metrics = {
         "rmse": round(rmse, 4),
         "mae": round(mae, 4),
-        "r2": round(r2, 4)
+        "r2": round(r2, 4),
     }
 
-    # 5. Retrain on full dataset for maximum fidelity
-    model.fit(X_df, y)
+    # 5. Refit a clean instance on full dataset for production stress simulations
+    final_model = build_regressor(normalized_model_type)
+    final_model.fit(X_df, y)
 
-    # 6. Feature importances
-    importances = getattr(model, "feature_importances_", np.ones(len(req.feature_keys)) / max(1, len(req.feature_keys)))
+    # 6. Feature importances (supports tree feature_importances_ AND standardized linear coef_)
+    importances = extract_feature_importances(final_model, X_df)
     feat_imp = [
         {"feature": f, "importance": round(float(imp), 4)}
         for f, imp in zip(req.feature_keys, importances)
     ]
     feat_imp.sort(key=lambda x: x["importance"], reverse=True)
 
-    # 7. Serialize model to base64
+    # 7. Serialize fitted model artifact to base64
     bio = io.BytesIO()
-    joblib.dump(model, bio, compress=3)
+    joblib.dump(final_model, bio, compress=3)
     artifact_b64 = base64.b64encode(bio.getvalue()).decode("utf-8")
 
     return TrainResponse(
+        modelType=normalized_model_type,
         modelArtifactB64=artifact_b64,
         metrics=metrics,
-        featureImportance=feat_imp
+        featureImportance=feat_imp,
     )
 
 @app.post("/predict", response_model=PredictResponse)
@@ -184,7 +279,7 @@ def predict(req: PredictRequest):
         ids.append(r.id)
 
     X_df = pd.DataFrame(rows_data, columns=req.feature_keys).fillna(0.0)
-    preds = model.predict(X_df.values)
+    preds = model.predict(X_df)
 
     items = [
         PredictionItem(id=row_id, y=round(float(p), 6))
@@ -266,4 +361,3 @@ def analyze_sentiment_endpoint(req: SentimentAnalyzeRequest):
         ))
 
     return SentimentAnalyzeResponse(results=results)
-

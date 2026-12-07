@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { PositionItem, updateSlTp, removeSlTp } from '../api/trading';
-import { AnimatedModal, AssetLogo, OrbitalSpinner, useToast } from './ui';
+import { AnimatedModal, AssetLogo, OrbitalSpinner, useToast, StatusAlert } from './ui';
 import {
   TrendingDown,
   TrendingUp,
-  AlertCircle,
   Trash2,
   Check,
 } from 'lucide-react';
@@ -320,10 +319,14 @@ export const SlTpConfigModal: React.FC<SlTpConfigModalProps> = ({
 
           {/* Error Message */}
           {error && (
-            <div className="flex items-start gap-2 p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
-            </div>
+            <StatusAlert
+              variant="error"
+              compact
+              title="Seuils SL/TP invalides"
+              message={error}
+              animKey={error}
+              onDismiss={() => setError(null)}
+            />
           )}
         </div>
 

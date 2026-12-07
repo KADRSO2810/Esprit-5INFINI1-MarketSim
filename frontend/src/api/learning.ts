@@ -1,5 +1,22 @@
 import api from './axios';
 
+export interface CertificationReward {
+  id: number;
+  userId: number;
+  userEmail: string;
+  badgeCode: string;
+  certificateTitle: string;
+  rewardType: string;
+  rewardTitle: string;
+  cashBonusAmount: number;
+  xpBonusPoints: number;
+  honorsTitle?: string | null;
+  vipPrivilegeLabel?: string | null;
+  adminNote?: string | null;
+  grantedByEmail: string;
+  grantedAt: string;
+}
+
 export interface LearningLesson {
   id: string;
   moduleId: string;
@@ -9,6 +26,16 @@ export interface LearningLesson {
   keyTakeaways: string[];
   durationMinutes: number;
   orderIndex: number;
+  videoId?: string;
+  videoTitle?: string;
+  videoChannel?: string;
+  videoLanguage?: 'FR' | 'EN' | string;
+  videoUrl?: string;
+  videoEmbedUrl?: string;
+  caseStudy?: string;
+  keyFormulas?: string[];
+  glossaryTerms?: string[];
+  practicalChecklist?: string[];
 }
 
 export interface LearningModule {
@@ -21,6 +48,9 @@ export interface LearningModule {
   durationMinutes: number;
   lessonsCount: number;
   quizId: string;
+  certificationBadgeCode?: string;
+  certificationTitle?: string;
+  rewardPreviewSummary?: string;
   lessons: LearningLesson[];
 }
 
@@ -54,6 +84,7 @@ export interface UserBadge {
   unlockedAt: string;
   certificateId?: string;
   scorePercentage?: number;
+  reward?: CertificationReward | null;
 }
 
 export interface QuizResult {
@@ -94,35 +125,10 @@ export interface UserLearningProfile {
   totalQuizzesCount: number;
   overallProgressPct: number;
   userTitle: string;
-}
-
-export interface LeaderboardTrader {
-  rank: number;
-  userId: number;
-  displayName: string;
-  email: string;
-  totalPnl: number;
-  returnPercentage: number;
-  winRate: number;
-  tradesCount: number;
-  badgesCount: number;
-  tier: 'DIAMOND' | 'PLATINUM' | 'GOLD' | 'SILVER';
-  scoreTotal: number;
-}
-
-export interface TradingChallenge {
-  id: string;
-  title: string;
-  description: string;
-  category: string;
-  difficulty: string;
-  rewardBadgeCode: string;
-  rewardPoints: number;
-  participantsCount: number;
-  daysRemaining: number;
-  status: 'ACTIVE' | 'UPCOMING' | 'COMPLETED';
-  objective: string;
-  joined: boolean;
+  totalCashRewardsUsd?: number;
+  totalXpRewards?: number;
+  activeVipPrivileges?: string[];
+  rewards?: CertificationReward[];
 }
 
 export const learningApi = {
@@ -173,18 +179,8 @@ export const learningApi = {
     return res.data;
   },
 
-  getLeaderboard: async (): Promise<LeaderboardTrader[]> => {
-    const res = await api.get<LeaderboardTrader[]>('/api/learning/leaderboard');
-    return res.data;
-  },
-
-  getChallenges: async (): Promise<TradingChallenge[]> => {
-    const res = await api.get<TradingChallenge[]>('/api/learning/challenges');
-    return res.data;
-  },
-
-  joinChallenge: async (challengeId: string): Promise<{ success: boolean; challengeId: string }> => {
-    const res = await api.post<{ success: boolean; challengeId: string }>(`/api/learning/challenges/${challengeId}/join`);
+  getRewards: async (): Promise<CertificationReward[]> => {
+    const res = await api.get<CertificationReward[]>('/api/learning/rewards');
     return res.data;
   },
 };

@@ -218,7 +218,7 @@ export const FundamentalAnalysisPage: React.FC = () => {
         csv += `Secteur;${data.profile?.finnhubIndustry || data.profile?.sector || 'Général'}\r\n`;
         csv += `Cours Live;$${data.currentPrice != null ? data.currentPrice.toFixed(2) : 'N/A'}\r\n`;
         csv += `Capitalisation;$${data.profile?.marketCapitalization != null ? (data.profile.marketCapitalization / 1000).toFixed(2) + 'B' : 'N/A'}\r\n`;
-        csv += `Source Certifiée;Finnhub Stock API & US SEC EDGAR Filings (Forms 10-K & 10-Q)\r\n`;
+        csv += `Source Certifiée;Finnhub & US SEC EDGAR Filings (Forms 10-K & 10-Q)\r\n`;
         csv += `Fréquence Déclarative;${statementFreq === 'ANNUAL' ? 'Form 10-K (Annuel)' : 'Form 10-Q (Trimestriel)'}\r\n`;
         csv += `Date d'Extraction;${dateStr}\r\n\r\n`;
 

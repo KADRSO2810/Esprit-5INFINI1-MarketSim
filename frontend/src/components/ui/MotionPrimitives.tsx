@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
@@ -7,6 +8,8 @@ import {
   BarChart3,
   Bot,
   Newspaper,
+  BookOpen,
+  Shield,
   ShieldAlert,
   Search,
   CornerDownLeft,
@@ -15,6 +18,7 @@ import {
   Globe,
   ShieldCheck,
   GraduationCap,
+  Wallet,
 } from 'lucide-react';
 
 // =========================================================================
@@ -93,7 +97,7 @@ export const AnimatedModal: React.FC<AnimatedModalProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, onClose]);
 
-  return (
+  const modalMarkup = (
     <AnimatePresence>
       {isOpen && (
         <motion.div
@@ -102,7 +106,7 @@ export const AnimatedModal: React.FC<AnimatedModalProps> = ({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18, ease: 'easeOut' }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          className="fixed inset-0 z-[150] flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
           onClick={onClose}
         >
           <motion.div
@@ -120,6 +124,11 @@ export const AnimatedModal: React.FC<AnimatedModalProps> = ({
       )}
     </AnimatePresence>
   );
+
+  if (typeof document !== 'undefined') {
+    return createPortal(modalMarkup, document.body);
+  }
+  return modalMarkup;
 };
 
 // =========================================================================
@@ -219,6 +228,14 @@ const COMMAND_ROUTES: CommandRoute[] = [
     accent: 'text-sky-400',
   },
   {
+    path: '/app/wallet',
+    label: 'Mon Portefeuille Réel (Casiers & Cartes)',
+    section: 'Overview & Trading',
+    keywords: 'wallet portefeuille liquidite cartes casier vault',
+    icon: Wallet,
+    accent: 'text-emerald-400',
+  },
+  {
     path: '/app/markets',
     label: 'Marchés Multi-Actifs (Forex, Obligations, Matières Premières)',
     section: 'Overview & Trading',
@@ -243,12 +260,28 @@ const COMMAND_ROUTES: CommandRoute[] = [
     accent: 'text-violet-400',
   },
   {
+    path: '/app/structurer',
+    label: 'Structureur de Portefeuille Anti-Pertes (HDSF)',
+    section: 'Quantitative',
+    keywords: 'structurer anti pertes gmv risk parity cvar drawdown formule optimisation portefeuille',
+    icon: Shield,
+    accent: 'text-emerald-400',
+  },
+  {
     path: '/app/news',
     label: 'Financial News & FinBERT NLP',
     section: 'AI Intelligence',
     keywords: 'news finbert sentiment nlp articles',
     icon: Newspaper,
     accent: 'text-cyan-400',
+  },
+  {
+    path: '/app/journal',
+    label: 'La Gazette des Marchés (Journal Quotidien)',
+    section: 'AI Intelligence',
+    keywords: 'journal gazette presse quotidien twitter x politique devises obligations hausse baisse',
+    icon: BookOpen,
+    accent: 'text-amber-300',
   },
   {
     path: '/app/stress-testing',

@@ -71,7 +71,10 @@ public class LiveCandleAggregatorService {
                 Instant start = Instant.ofEpochSecond(bucketSec);
                 Instant end = Instant.ofEpochSecond(bucketSec + 59);
 
-                List<MarketQuote> quotes = quoteRepository.findBySymbolAndTsBetweenOrderByTsAsc(symbol, start, end);
+                List<MarketQuote> quotes = quoteRepository.findBySymbolAndTsBetweenOrderByTsAsc(symbol, start, end)
+                        .stream()
+                        .filter(q -> !"DB_CLOSE".equalsIgnoreCase(q.getSource()))
+                        .toList();
 
                 if (!quotes.isEmpty()) {
                     BigDecimal open = quotes.get(0).getPrice();
@@ -84,15 +87,10 @@ public class LiveCandleAggregatorService {
                         if (q.getPrice().compareTo(low) < 0) low = q.getPrice();
                     }
 
-                    BigDecimal volume = BigDecimal.valueOf(quotes.size());
-                    upsertCandle(symbol, "1", start, open, high, low, close, volume);
-
-                } else if (bucketSec == currentMinuteStart) {
-                    // Si pas de ticks en DB pour la minute courante, tenter le dernier prix du cache
-                    MarketQuoteDto latest = marketDataIngestionService.getLatestQuote(symbol);
-                    if (latest != null && latest.getPrice() != null) {
-                        BigDecimal p = latest.getPrice();
-                        upsertCandle(symbol, "1", start, p, p, p, p, BigDecimal.ONE);
+                    // Ignorer les buckets figés 0-mouvement en DB sans mouvement de marché réel
+                    if (quotes.size() > 1 || high.compareTo(low) > 0) {
+                        BigDecimal volume = BigDecimal.valueOf(quotes.size());
+                        upsertCandle(symbol, "1", start, open, high, low, close, volume);
                     }
                 }
             }

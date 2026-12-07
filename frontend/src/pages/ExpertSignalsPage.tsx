@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { AppShell } from '../components/layout/AppShell';
 import {
   Shield,
@@ -10,29 +11,34 @@ import {
   Clock,
   Sparkles,
   Award,
-  AlertTriangle,
   X,
   ArrowUpRight,
-  CheckCircle2,
   Volume2,
   VolumeX,
   UserCheck,
   LineChart,
   TrendingUp,
-  Trash2,
   Calendar,
   Crown,
   Medal,
+  CreditCard,
+  Wallet,
 } from 'lucide-react';
 import {
   getMarketHealth,
   getSignalTrackRecord,
   scanSignals,
-  closeStalePositions,
 } from '../api/signals';
-import { placeMarketOrder } from '../api/trading';
+import {
+  placeMarketOrder,
+  getWalletDeck,
+  WalletAssetClass,
+  WalletDeckResponse,
+} from '../api/trading';
+import { getLastQuotes } from '../api/market';
 import { ExpertSignal, MarketHealth, SignalTrackRecord, DailyTopPick } from '../types/signal';
-import { FinancialRadarScan, TradeCelebrationFX } from '../components/ui';
+import { FinancialRadarScan, TradeCelebrationFX, StatusAlert } from '../components/ui';
+import { SignalFactorsPanel } from '../components/signals/SignalFactorsPanel';
 
 export const ExpertSignalsPage: React.FC = () => {
   const [health, setHealth] = useState<MarketHealth | null>(null);
@@ -45,14 +51,10 @@ export const ExpertSignalsPage: React.FC = () => {
   const [viewMode, setViewMode] = useState<'BEGINNER' | 'PRO'>('BEGINNER');
 
   // Filters & State
-  const [activeTab, setActiveTab] = useState<'ALL' | 'TOP' | 'STOCKS' | 'COMMODITIES' | 'CRYPTO' | 'TRACK_RECORD'>('ALL');
+  const [activeTab, setActiveTab] = useState<'ALL' | 'TOP' | 'STOCKS' | 'COMMODITIES' | 'BONDS' | 'FOREX' | 'CRYPTO' | 'TRACK_RECORD'>('ALL');
   const [forceSimulated] = useState<boolean>(true);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(true);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  // Actions spéciales
-  const [closingStale, setClosingStale] = useState<boolean>(false);
-  const [staleCloseMsg, setStaleCloseMsg] = useState<string | null>(null);
 
   // Modal d'exécution d'ordre 1-clic
   const [executingSignal, setExecutingSignal] = useState<ExpertSignal | null>(null);
@@ -61,7 +63,25 @@ export const ExpertSignalsPage: React.FC = () => {
   const [executingOrder, setExecutingOrder] = useState<boolean>(false);
   const [orderSuccessMessage, setOrderSuccessMessage] = useState<string | null>(null);
   const [orderErrorMessage, setOrderErrorMessage] = useState<string | null>(null);
+  const [walletDeck, setWalletDeck] = useState<WalletDeckResponse | null>(null);
   const [celebration, setCelebration] = useState<{ show: boolean; msg: string; amount?: number } | null>(null);
+
+  const resolveSignalWalletClass = (rawClass?: string, rawSym?: string): WalletAssetClass => {
+    const cls = (rawClass ?? '').toUpperCase();
+    const sym = (rawSym ?? '').toUpperCase();
+    if (cls.includes('CRYPTO') || sym.startsWith('BINANCE:') || sym.endsWith('USDT')) return 'CRYPTO';
+    if (cls.includes('FOREX') || cls.includes('FX') || sym.includes('/')) return 'FOREX';
+    if (
+      cls.includes('COMMODITY') ||
+      ['GLD', 'SLV', 'USO', 'BNO', 'XAU', 'XAG', 'GOLD', 'OIL', 'BRENT'].includes(sym)
+    ) {
+      return 'COMMODITY';
+    }
+    if (cls.includes('BOND') || ['IEF', 'TLT', 'SHY', 'BND', 'LQD', 'HYG', 'TIP'].includes(sym)) {
+      return 'BOND';
+    }
+    return 'EQUITY';
+  };
 
   // Mémoire des signaux vus pour déclencher l'alerte sonore lors d'un nouveau signal
   const prevSignalIdsRef = useRef<Set<string>>(new Set());
@@ -144,6 +164,29 @@ export const ExpertSignalsPage: React.FC = () => {
     setTimeout(() => setCopiedId(null), 3000);
   };
 
+  const formatSigPrice = (price: number, assetClass?: string, symbol?: string) => {
+    const isFx = assetClass === 'FOREX' && !(symbol || '').includes('JPY');
+    const dec = isFx || price < 10 ? 4 : 2;
+    return `$${price.toLocaleString('fr-FR', { minimumFractionDigits: dec, maximumFractionDigits: dec })}`;
+  };
+
+  const classDisplayName = (assetClass?: string) => {
+    switch (assetClass) {
+      case 'EQUITY':
+        return 'Action US';
+      case 'COMMODITY':
+        return 'Matière Première';
+      case 'BOND':
+        return 'Obligation';
+      case 'FOREX':
+        return 'Forex';
+      case 'CRYPTO':
+        return 'Crypto 24/7';
+      default:
+        return assetClass || 'Actif';
+    }
+  };
+
   const handleOpenExecution = (sig: ExpertSignal) => {
     setExecutingSignal(sig);
     const sym = sig.symbol.toUpperCase();
@@ -151,13 +194,14 @@ export const ExpertSignalsPage: React.FC = () => {
       setOrderQuantity(0.01);
     } else if (sym.includes('ETH')) {
       setOrderQuantity(0.1);
-    } else if (sym.includes('SOL')) {
-      setOrderQuantity(1);
+    } else if (sig.assetClass === 'FOREX' && !sym.includes('JPY')) {
+      setOrderQuantity(500);
     } else {
       setOrderQuantity(1);
     }
     setOrderSuccessMessage(null);
     setOrderErrorMessage(null);
+    getWalletDeck(0).then(setWalletDeck).catch(() => {});
   };
 
   const handleBeginnerQuickTrade = (sig: ExpertSignal, budgetDollars: number) => {
@@ -177,6 +221,7 @@ export const ExpertSignalsPage: React.FC = () => {
     setInvestmentBudget(budgetDollars);
     setOrderSuccessMessage(null);
     setOrderErrorMessage(null);
+    getWalletDeck(0).then(setWalletDeck).catch(() => {});
   };
 
   const handleCopyTopPick = (pick: DailyTopPick) => {
@@ -212,6 +257,15 @@ export const ExpertSignalsPage: React.FC = () => {
         previousClosePrice: pick.previousClose,
         dailyVariationPct: pick.dailyChangePct,
         dailyAnalysisDate: health?.currentTradingDate,
+        setupType: pick.setupType,
+        expectancyPct: pick.expectancyPct,
+        rsi14: pick.rsi14,
+        atrPct: pick.atrPct,
+        empiricalTpHitRate: pick.empiricalTpHitRate,
+        backtestSampleSize: pick.backtestSampleSize,
+        selectionRationale: pick.periodAdvice || pick.catalyst,
+        factors: pick.factors,
+        riskWarnings: pick.riskWarnings,
       };
       handleOpenExecution(tempSig);
     }
@@ -224,16 +278,17 @@ export const ExpertSignalsPage: React.FC = () => {
     if (matching?.telegramFormattedText) {
       handleCopyTelegram(matching);
     } else {
+      const varSign = pick.dailyChangePct >= 0 ? '+' : '';
       const text =
         `🟢 SIGNAL DU JOUR VIP • ${pick.assetName}\n` +
-        `Actif N°1 Sélectionné : ${pick.cleanSymbol}\n` +
+        `Actif N°${pick.rank} Sélectionné : ${pick.cleanSymbol} (${pick.setupType || 'Multi-Facteurs'})\n` +
         `Période : ${pick.periodOfDay || health?.currentPeriodLabel || 'Séance Active'}\n` +
         `Ordre : ACHAT AU MARCHÉ (BUY)\n` +
-        `Cours Actuel : $${pick.currentPrice.toFixed(2)}\n` +
+        `Cours Actuel : $${pick.currentPrice.toFixed(2)} (Var J-1 : ${varSign}${pick.dailyChangePct}%)\n` +
         `🎯 TAKE PROFIT 1 : $${pick.targetPrice.toFixed(2)} (+${pick.expectedReturnPct}%)\n` +
         `🛡️ STOP LOSS : $${pick.stopLoss.toFixed(2)} (Bouclier)\n` +
-        `Probabilité TP : ${pick.guaranteedTpRate || pick.confidenceScore || 96}%\n` +
-        `Règle : Prise de bénéfice automatique dès que le TP est touché.`;
+        `Probabilité TP estimée : ${pick.guaranteedTpRate || pick.confidenceScore}%\n` +
+        `Thèse : ${pick.periodAdvice || pick.catalyst}`;
       navigator.clipboard.writeText(text);
       setCopiedId(pick.symbol);
       setTimeout(() => setCopiedId(null), 3000);
@@ -246,23 +301,63 @@ export const ExpertSignalsPage: React.FC = () => {
       setExecutingOrder(true);
       setOrderErrorMessage(null);
 
-      // Exécute l'ordre au marché avec Stop Loss et Take Profit du signal réel
+      // Synchronise SL/TP avec le cours réel actuel si le prix a dérivé depuis le scan du signal
+      let execStopLoss = executingSignal.stopLoss;
+      let execTakeProfit = executingSignal.takeProfit1;
+      let referencePrice = executingSignal.entryPrice;
+
+      try {
+        const latestQuotes = await getLastQuotes();
+        const targetSym = executingSignal.symbol.trim().toUpperCase();
+        const bareSym = targetSym.replace('BINANCE:', '');
+        const matched = latestQuotes.find(
+          (q) =>
+            q.symbol.toUpperCase() === targetSym ||
+            q.symbol.toUpperCase().replace('BINANCE:', '') === bareSym
+        );
+        if (matched && matched.price > 0) {
+          referencePrice = matched.price;
+          const isBuy = executingSignal.side === 'BUY';
+          const origEntry = executingSignal.entryPrice > 0 ? executingSignal.entryPrice : matched.price;
+          const invalidAgainstLive = isBuy
+            ? execStopLoss >= matched.price || execTakeProfit <= matched.price
+            : execStopLoss <= matched.price || execTakeProfit >= matched.price;
+          const drifted = Math.abs(matched.price - origEntry) / origEntry > 0.002;
+          if (invalidAgainstLive || drifted) {
+            const slDistRatio = Math.max(0.004, Math.abs(origEntry - executingSignal.stopLoss) / origEntry);
+            const tpDistRatio = Math.max(0.006, Math.abs(executingSignal.takeProfit1 - origEntry) / origEntry);
+            const decimals = matched.price < 2 ? 4 : 2;
+            execStopLoss = Number(
+              (isBuy ? matched.price * (1 - slDistRatio) : matched.price * (1 + slDistRatio)).toFixed(decimals)
+            );
+            execTakeProfit = Number(
+              (isBuy ? matched.price * (1 + tpDistRatio) : matched.price * (1 - tpDistRatio)).toFixed(decimals)
+            );
+          }
+        }
+      } catch {
+        // Repli silencieux sur les niveaux SL/TP d'origine du signal
+      }
+
+      // Exécute l'ordre au marché avec Stop Loss et Take Profit validés au cours réel
       const fill = await placeMarketOrder(
         executingSignal.symbol,
         executingSignal.side,
         orderQuantity,
         0, // Session par défaut
-        executingSignal.stopLoss,
-        executingSignal.takeProfit1
+        execStopLoss,
+        execTakeProfit
       );
 
+      const usedSl = fill.stopLoss ?? execStopLoss;
+      const usedTp = fill.takeProfit ?? execTakeProfit;
       setOrderSuccessMessage(
-        `⚡ Trade exécuté avec succès : ${fill.side} ${fill.quantity} ${fill.symbol} à $${fill.price.toFixed(2)}. Stop-Loss à $${executingSignal.stopLoss.toFixed(2)} et Take-Profit à $${executingSignal.takeProfit1.toFixed(2)}. Surveillance automatique active au marché réel !`
+        `⚡ Trade exécuté avec succès : ${fill.side} ${fill.quantity} ${fill.symbol} à $${fill.price.toFixed(fill.price < 2 ? 4 : 2)}. Stop-Loss à $${usedSl.toFixed(usedSl < 2 ? 4 : 2)} et Take-Profit à $${usedTp.toFixed(usedTp < 2 ? 4 : 2)}. Surveillance automatique active au marché réel !`
       );
       setCelebration({
         show: true,
-        msg: `Position ouverte : ${fill.side} ${executingSignal.symbol} (TP: $${executingSignal.takeProfit1.toFixed(2)})`,
-        amount: Number(((executingSignal.takeProfit1 - executingSignal.entryPrice) * orderQuantity).toFixed(2)),
+        msg: `Position ouverte : ${fill.side} ${executingSignal.symbol} (TP: $${usedTp.toFixed(usedTp < 2 ? 4 : 2)})`,
+        amount: Number(((usedTp - (fill.price || referencePrice)) * orderQuantity).toFixed(2)),
       });
       setTimeout(() => {
         setExecutingSignal(null);
@@ -270,27 +365,16 @@ export const ExpertSignalsPage: React.FC = () => {
         fetchData(false, true);
       }, 3500);
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Erreur lors de l'exécution de l'ordre";
+      const axiosErr = err as {
+        response?: { data?: { message?: string; error?: string } };
+        message?: string;
+      };
+      const serverMsg = axiosErr?.response?.data?.message || axiosErr?.response?.data?.error;
+      const msg =
+        serverMsg || (err instanceof Error ? err.message : "Erreur lors de l'exécution de l'ordre");
       setOrderErrorMessage(msg);
     } finally {
       setExecutingOrder(false);
-    }
-  };
-
-  // Clôture des 3 anciennes positions bloquées (GLD, NVDA, AAPL) au cours réel
-  const handleCloseStale = async () => {
-    try {
-      setClosingStale(true);
-      const res = await closeStalePositions();
-      setStaleCloseMsg(res.message);
-      fetchData(false, true);
-      setTimeout(() => setStaleCloseMsg(null), 6000);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Erreur lors du nettoyage";
-      setStaleCloseMsg(`Erreur : ${msg}`);
-      setTimeout(() => setStaleCloseMsg(null), 4000);
-    } finally {
-      setClosingStale(false);
     }
   };
 
@@ -300,41 +384,6 @@ export const ExpertSignalsPage: React.FC = () => {
   return (
     <AppShell title="Signaux Experts (VIP)" section="AI Intelligence">
       <div className="space-y-6 pb-12 max-w-7xl mx-auto">
-        {/* ── BANNIÈRE NETTOYAGE ANCIENNES POSITIONS BLOQUÉES ── */}
-        <div className="rounded-2xl border border-rose-500/30 bg-gradient-to-r from-rose-950/40 via-slate-900 to-slate-900 p-4 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <Trash2 className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
-            <div>
-              <h4 className="text-xs font-bold text-white flex items-center gap-2">
-                <span>Nettoyage Portefeuille : Clôturer les anciennes positions bloquées</span>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                  GLD, NVDA, AAPL (Anciennes)
-                </span>
-              </h4>
-              <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed">
-                Les anciens trades Swing bloquaient votre solde. Cliquez ici pour les fermer
-                au cours réel du marché et libérer votre capital pour les nouvelles opportunités.
-              </p>
-            </div>
-          </div>
-          <button
-            onClick={handleCloseStale}
-            disabled={closingStale}
-            className="px-4 py-2.5 rounded-xl text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 active:scale-95 transition-all shadow-md shadow-rose-600/20 flex items-center justify-center gap-2 whitespace-nowrap disabled:opacity-50"
-          >
-            <Trash2 className={`w-3.5 h-3.5 ${closingStale ? 'animate-spin' : ''}`} />
-            <span>{closingStale ? 'Clôture en cours...' : '🧹 Clôturer les Anciennes Positions'}</span>
-          </button>
-        </div>
-
-        {/* Message de confirmation de nettoyage */}
-        {staleCloseMsg && (
-          <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2 animate-fade-in">
-            <CheckCircle2 className="w-4 h-4 flex-shrink-0 text-emerald-400" />
-            <span>{staleCloseMsg}</span>
-          </div>
-        )}
-
         {/* ── BANNIÈRE WEEK-END 24/7 OU SEMAINE NYSE ── */}
         {health?.isWeekendSession && (
           <div className="rounded-2xl border border-amber-500/40 bg-gradient-to-r from-amber-950/60 via-slate-900 to-slate-900 p-4 shadow-xl flex items-center justify-between gap-4">
@@ -548,7 +597,7 @@ export const ExpertSignalsPage: React.FC = () => {
 
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm shadow-emerald-500/20">
                     <Target className="w-3.5 h-3.5 text-emerald-400" />
-                    {bestPick.guaranteedTpRate || 96}% PROBABILITÉ TAKE-PROFIT
+                    {bestPick.guaranteedTpRate || bestPick.confidenceScore}% PROBABILITÉ TP ESTIMÉE
                   </span>
 
                   <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-mono bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
@@ -585,9 +634,11 @@ export const ExpertSignalsPage: React.FC = () => {
                       </span>
                     </div>
                     <div className="text-xs text-slate-400 mt-1.5 flex items-center gap-2">
-                      <span>Clôture J-1 : <strong className="text-slate-200 font-mono">${bestPick.previousClose.toLocaleString('fr-FR')}</strong></span>
+                      <span>Clôture J-1 : <strong className="text-slate-200 font-mono">{formatSigPrice(bestPick.previousClose, bestPick.assetClass, bestPick.symbol)}</strong></span>
                       <span>•</span>
-                      <span className="text-emerald-400 font-bold font-mono">Var: +{bestPick.dailyChangePct}%</span>
+                      <span className={`font-bold font-mono ${bestPick.dailyChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                        Var: {bestPick.dailyChangePct >= 0 ? '+' : ''}{bestPick.dailyChangePct}%
+                      </span>
                     </div>
                   </div>
 
@@ -605,16 +656,16 @@ export const ExpertSignalsPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Analyse Pourquoi cet actif à cette période */}
-                  <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-500/30 text-xs space-y-2">
+                  {/* Synthèse rapide Figure + Stratégie */}
+                  <div className="p-3.5 rounded-xl bg-amber-950/20 border border-amber-500/30 text-xs space-y-1.5">
                     <div className="font-bold text-amber-300 flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                      <span>Pourquoi c'est le Meilleur Signal du Jour à cette période ?</span>
+                      <span>Configuration Détectée : {bestPick.setupType || 'Prédiction Multi-Facteurs'}</span>
                     </div>
-                    <p className="text-slate-200 text-[11px] leading-relaxed">
-                      {bestPick.periodAdvice || bestPick.catalyst}
+                    <p className="text-slate-300 text-[11px] leading-relaxed">
+                      {bestPick.catalyst}
                     </p>
-                    <div className="text-[10px] text-slate-400 pt-1.5 border-t border-amber-500/20 flex items-center gap-1.5">
+                    <div className="text-[10px] text-slate-400 pt-1 border-t border-amber-500/20 flex items-center gap-1.5">
                       <span className="text-amber-400 font-semibold">Figure Validée :</span>
                       <span>{bestPick.pattern}</span>
                     </div>
@@ -638,7 +689,7 @@ export const ExpertSignalsPage: React.FC = () => {
                       ${bestPick.targetPrice.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })}
                     </div>
                     <p className="text-[10px] text-emerald-400/90 mt-2 font-medium">
-                      🎯 Prise de bénéfice automatique et garantie dès que le cours atteint ce niveau.
+                      🎯 Clôture automatique au Take-Profit dès franchissement réel (prédiction probabiliste multi-facteurs).
                     </p>
                   </div>
 
@@ -701,49 +752,90 @@ export const ExpertSignalsPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Grille Secondaire : Alternatives N°2 et N°3 */}
+              {/* Explication Transparente Multi-Facteurs du Champion N°1 */}
+              <div className="mt-5 relative z-10">
+                <SignalFactorsPanel
+                  setupType={bestPick.setupType}
+                  rationale={bestPick.periodAdvice || bestPick.catalyst}
+                  factors={bestPick.factors}
+                  warnings={bestPick.riskWarnings}
+                  expectancyPct={bestPick.expectancyPct}
+                  rsi14={bestPick.rsi14}
+                  atrPct={bestPick.atrPct}
+                  empiricalTpHitRate={bestPick.empiricalTpHitRate}
+                  backtestSampleSize={bestPick.backtestSampleSize}
+                  defaultExpanded
+                  accent="amber"
+                />
+              </div>
+
+              {/* Grille Secondaire : Champions Diversifiés par Classe (≥ 4 actifs / jour) */}
               {otherPicks.length > 0 && (
                 <div className="mt-6 pt-5 border-t border-slate-800/80">
-                  <div className="flex items-center justify-between mb-3 text-xs text-slate-400">
-                    <span className="font-bold flex items-center gap-1.5 text-slate-300">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs text-slate-400">
+                    <span className="font-bold flex items-center gap-1.5 text-slate-200">
                       <Medal className="w-3.5 h-3.5 text-cyan-400" />
-                      Autres opportunités sélectionnées pour cette séance :
+                      Sélection Diversifiée du Jour ({health.dailyTopPredictions.length} Meilleurs Actifs Multi-Classes) :
                     </span>
-                    <span className="text-[11px] font-mono text-slate-500">
-                      Top 2 & Top 3 basés sur clôtures J-1
+                    <span className="text-[11px] font-mono text-emerald-400/90">
+                      Modèle 6 facteurs (Intraday · Tendance · RSI · Backtest TP · ATR · News IA)
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {otherPicks.slice(0, 2).map((pick) => (
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
+                    {otherPicks.map((pick) => (
                       <div
                         key={pick.symbol}
-                        className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/60 flex items-center justify-between gap-3 hover:border-slate-700 transition-colors"
+                        className="p-4 rounded-xl border border-slate-800 bg-slate-950/60 flex flex-col gap-3 hover:border-cyan-500/40 transition-colors"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
-                              N°{pick.rank}
-                            </span>
-                            <span className="font-bold text-white text-sm">{pick.cleanSymbol}</span>
-                            <span className="text-xs text-slate-400 truncate">({pick.assetName})</span>
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-black bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">
+                                N°{pick.rank}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                                {classDisplayName(pick.assetClass)}
+                              </span>
+                              <span className="font-bold text-white text-sm">{pick.cleanSymbol}</span>
+                              <span className="text-xs text-slate-400 truncate">({pick.assetName})</span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-2 font-mono flex-wrap">
+                              <span>Prix: {formatSigPrice(pick.currentPrice, pick.assetClass, pick.symbol)}</span>
+                              <span className={`font-bold ${pick.dailyChangePct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                ({pick.dailyChangePct >= 0 ? '+' : ''}{pick.dailyChangePct}%)
+                              </span>
+                              <span>•</span>
+                              <span className="text-emerald-400 font-bold">
+                                TP: {formatSigPrice(pick.targetPrice, pick.assetClass, pick.symbol)} (+{pick.expectedReturnPct}%)
+                              </span>
+                              <span>•</span>
+                              <span className="text-cyan-300 font-semibold">{pick.confidenceScore}% Prob.</span>
+                            </div>
                           </div>
-                          <div className="text-[11px] text-slate-400 mt-1 flex items-center gap-2 font-mono">
-                            <span>Prix: ${pick.currentPrice.toFixed(2)}</span>
-                            <span>•</span>
-                            <span className="text-emerald-400 font-bold">TP: ${pick.targetPrice.toFixed(2)} (+{pick.expectedReturnPct}%)</span>
-                            <span>•</span>
-                            <span className="text-slate-400">{pick.confidenceScore}% Prob.</span>
-                          </div>
+
+                          <button
+                            onClick={() => handleCopyTopPick(pick)}
+                            className="py-1.5 px-3 rounded-lg text-xs font-bold bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white transition-colors whitespace-nowrap flex items-center gap-1 shrink-0"
+                          >
+                            <Zap className="w-3 h-3" />
+                            <span>Trader</span>
+                          </button>
                         </div>
 
-                        <button
-                          onClick={() => handleCopyTopPick(pick)}
-                          className="py-1.5 px-3 rounded-lg text-xs font-bold bg-slate-800 hover:bg-emerald-600 text-slate-200 hover:text-white transition-all whitespace-nowrap flex items-center gap-1 active:scale-95"
-                        >
-                          <Zap className="w-3 h-3" />
-                          <span>Copier</span>
-                        </button>
+                        <SignalFactorsPanel
+                          setupType={pick.setupType}
+                          rationale={pick.periodAdvice || pick.catalyst}
+                          factors={pick.factors}
+                          warnings={pick.riskWarnings}
+                          expectancyPct={pick.expectancyPct}
+                          rsi14={pick.rsi14}
+                          atrPct={pick.atrPct}
+                          empiricalTpHitRate={pick.empiricalTpHitRate}
+                          backtestSampleSize={pick.backtestSampleSize}
+                          compact
+                          accent="cyan"
+                        />
                       </div>
                     ))}
                   </div>
@@ -829,9 +921,19 @@ export const ExpertSignalsPage: React.FC = () => {
                       </h3>
                       <p className="text-xs text-slate-400 mt-0.5">
                         Figure Chandelier : <strong className="text-amber-300">{topPickSignal.detectedPattern}</strong>
-                        {topPickSignal.previousClosePrice && (
+                        {topPickSignal.previousClosePrice != null && (
                           <span className="ml-2 text-slate-400 font-mono">
-                            • Clôture J-1 : ${topPickSignal.previousClosePrice.toFixed(2)} (+{topPickSignal.dailyVariationPct}%)
+                            • Clôture J-1 : {formatSigPrice(topPickSignal.previousClosePrice, topPickSignal.assetClass, topPickSignal.symbol)}{' '}
+                            <span
+                              className={
+                                (topPickSignal.dailyVariationPct ?? 0) >= 0
+                                  ? 'text-emerald-400 font-bold'
+                                  : 'text-rose-400 font-bold'
+                              }
+                            >
+                              ({(topPickSignal.dailyVariationPct ?? 0) >= 0 ? '+' : ''}
+                              {topPickSignal.dailyVariationPct ?? 0}%)
+                            </span>
                           </span>
                         )}
                       </p>
@@ -868,9 +970,20 @@ export const ExpertSignalsPage: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Explication Débutant */}
-                <div className="my-6 p-4 rounded-xl bg-slate-800/40 border border-slate-800 text-sm text-slate-200">
-                  <p className="leading-relaxed font-sans font-medium">{topPickSignal.beginnerAdvice}</p>
+                {/* Explication Multi-Facteurs Débutant */}
+                <div className="my-5">
+                  <SignalFactorsPanel
+                    setupType={topPickSignal.setupType}
+                    rationale={topPickSignal.selectionRationale || topPickSignal.beginnerAdvice}
+                    factors={topPickSignal.factors}
+                    warnings={topPickSignal.riskWarnings}
+                    expectancyPct={topPickSignal.expectancyPct}
+                    rsi14={topPickSignal.rsi14}
+                    atrPct={topPickSignal.atrPct}
+                    empiricalTpHitRate={topPickSignal.empiricalTpHitRate}
+                    backtestSampleSize={topPickSignal.backtestSampleSize}
+                    accent="amber"
+                  />
                 </div>
 
                 {/* Actions Débutant : Suivre le Trade en 1 clic */}
@@ -948,7 +1061,7 @@ export const ExpertSignalsPage: React.FC = () => {
                       : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
                   }`}
                 >
-                  🚀 Top 1 Du Jour (Actif Roi)
+                  🚀 Top Diversifiés du Jour
                 </button>
 
                 {health?.isWeekendSession ? (
@@ -960,7 +1073,7 @@ export const ExpertSignalsPage: React.FC = () => {
                         : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
                     }`}
                   >
-                    ₿ Cryptos 24/7 (SOL, AVAX, ETH, BTC)
+                    ₿ Cryptos 24/7
                   </button>
                 ) : (
                   <>
@@ -972,7 +1085,7 @@ export const ExpertSignalsPage: React.FC = () => {
                           : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
                       }`}
                     >
-                      🏛️ Actions US (TSLA, NVDA, META, AMD...)
+                      🏛️ Actions US
                     </button>
                     <button
                       onClick={() => setActiveTab('COMMODITIES')}
@@ -982,7 +1095,37 @@ export const ExpertSignalsPage: React.FC = () => {
                           : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
                       }`}
                     >
-                      🏆 Matières Premières (Or GLD, Pétrole USO)
+                      🏆 Matières Premières
+                    </button>
+                    <button
+                      onClick={() => setActiveTab('BONDS')}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                        activeTab === 'BONDS'
+                          ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20'
+                          : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+                      }`}
+                    >
+                      🏦 Obligations
+                    </button>
+                    <button
+                      onClick={() => setActiveTab('FOREX')}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                        activeTab === 'FOREX'
+                          ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20'
+                          : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+                      }`}
+                    >
+                      💱 Forex
+                    </button>
+                    <button
+                      onClick={() => setActiveTab('CRYPTO')}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                        activeTab === 'CRYPTO'
+                          ? 'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20'
+                          : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
+                      }`}
+                    >
+                      ₿ Crypto 24/7
                     </button>
                   </>
                 )}
@@ -1141,10 +1284,21 @@ export const ExpertSignalsPage: React.FC = () => {
                                 )}
                               </div>
                               <div className="text-xs text-slate-400 mt-0.5">
-                                Séance : <strong className="text-slate-300">{sig.dailyAnalysisDate || '22 Novembre 2026'}</strong>
-                                {sig.previousClosePrice && (
-                                  <span className="ml-2 font-mono text-emerald-400">
-                                    (Clôture J-1: ${sig.previousClosePrice.toFixed(2)})
+                                Séance : <strong className="text-slate-300">{sig.dailyAnalysisDate || 'Séance en cours'}</strong>
+                                {sig.previousClosePrice != null && (
+                                  <span className="ml-2 font-mono text-slate-300">
+                                    (Clôture J-1: {formatSigPrice(sig.previousClosePrice, sig.assetClass, sig.symbol)} ·{' '}
+                                    <span
+                                      className={
+                                        (sig.dailyVariationPct ?? 0) >= 0
+                                          ? 'text-emerald-400 font-bold'
+                                          : 'text-rose-400 font-bold'
+                                      }
+                                    >
+                                      {(sig.dailyVariationPct ?? 0) >= 0 ? '+' : ''}
+                                      {sig.dailyVariationPct ?? 0}%
+                                    </span>
+                                    )
                                   </span>
                                 )}
                               </div>
@@ -1202,17 +1356,17 @@ export const ExpertSignalsPage: React.FC = () => {
                           <div>
                             <div className="text-[10px] text-slate-500 uppercase font-sans">Entrée</div>
                             <div className="text-sm font-bold text-white mt-0.5">
-                              ${sig.entryPrice.toFixed(2)}
+                              {formatSigPrice(sig.entryPrice, sig.assetClass, sig.symbol)}
                             </div>
                             <div className="text-[10px] text-cyan-400 font-sans">
-                              Live: ${sig.currentPrice.toFixed(2)}
+                              Live: {formatSigPrice(sig.currentPrice, sig.assetClass, sig.symbol)}
                             </div>
                           </div>
 
                           <div>
                             <div className="text-[10px] text-rose-400/90 uppercase font-sans">Stop Loss</div>
                             <div className="text-sm font-bold text-rose-400 mt-0.5">
-                              ${sig.stopLoss.toFixed(2)}
+                              {formatSigPrice(sig.stopLoss, sig.assetClass, sig.symbol)}
                             </div>
                             <div className="text-[10px] text-rose-400/70 font-sans">Coupe auto</div>
                           </div>
@@ -1220,10 +1374,27 @@ export const ExpertSignalsPage: React.FC = () => {
                           <div>
                             <div className="text-[10px] text-emerald-400/90 uppercase font-sans">Take Profit 1</div>
                             <div className="text-sm font-bold text-emerald-400 mt-0.5">
-                              ${sig.takeProfit1.toFixed(2)}
+                              {formatSigPrice(sig.takeProfit1, sig.assetClass, sig.symbol)}
                             </div>
                             <div className="text-[10px] text-emerald-400/80 font-sans">Objectif TP</div>
                           </div>
+                        </div>
+
+                        {/* Justification Multi-Facteurs pour ce signal */}
+                        <div className="mb-4">
+                          <SignalFactorsPanel
+                            setupType={sig.setupType}
+                            rationale={sig.selectionRationale || sig.fundamentalCatalyst || sig.technicalThesis}
+                            factors={sig.factors}
+                            warnings={sig.riskWarnings}
+                            expectancyPct={sig.expectancyPct}
+                            rsi14={sig.rsi14}
+                            atrPct={sig.atrPct}
+                            empiricalTpHitRate={sig.empiricalTpHitRate}
+                            backtestSampleSize={sig.backtestSampleSize}
+                            compact
+                            accent="cyan"
+                          />
                         </div>
                       </div>
 
@@ -1292,23 +1463,26 @@ export const ExpertSignalsPage: React.FC = () => {
               </div>
 
               {orderSuccessMessage ? (
-                <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-start gap-3 my-4">
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0 mt-0.5" />
-                  <div>
-                    <div className="font-bold text-sm mb-1">Trade Lancé avec Succès !</div>
-                    <div>{orderSuccessMessage}</div>
-                    <div className="mt-2 text-[11px] text-emerald-400/80">
-                      Le système surveille le cours réel en direct 24/7. Dès que le Take-Profit ou Stop-Loss est franchi, la clôture est immédiate.
-                    </div>
-                  </div>
-                </div>
+                <StatusAlert
+                  variant="success"
+                  title="Trade Lancé avec Succès !"
+                  message={orderSuccessMessage}
+                  subtext="Le système surveille le cours réel en direct 24/7. Dès que le Take-Profit ou Stop-Loss est franchi, la clôture est immédiate."
+                  animKey={orderSuccessMessage}
+                  className="my-4"
+                />
               ) : (
                 <>
                   {orderErrorMessage && (
-                    <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2 mb-4">
-                      <AlertTriangle className="w-4 h-4 flex-shrink-0" />
-                      <span>{orderErrorMessage}</span>
-                    </div>
+                    <StatusAlert
+                      variant="error"
+                      compact
+                      title="Signal non exécuté"
+                      message={orderErrorMessage}
+                      animKey={orderErrorMessage}
+                      onDismiss={() => setOrderErrorMessage(null)}
+                      className="mb-4"
+                    />
                   )}
 
                   {/* Paramètres récapitulatifs */}
@@ -1322,19 +1496,19 @@ export const ExpertSignalsPage: React.FC = () => {
                     <div className="flex justify-between py-2 border-b border-slate-800">
                       <span className="text-slate-400">Prix d'entrée</span>
                       <span className="font-mono font-bold text-white">
-                        ${executingSignal.entryPrice.toFixed(2)}
+                        {formatSigPrice(executingSignal.entryPrice, executingSignal.assetClass, executingSignal.symbol)}
                       </span>
                     </div>
                     <div className="flex justify-between py-2 border-b border-slate-800">
                       <span className="text-slate-400">Protection Stop Loss</span>
                       <span className="font-mono font-bold text-rose-400">
-                        ${executingSignal.stopLoss.toFixed(2)} (Coupe automatique si retournement)
+                        {formatSigPrice(executingSignal.stopLoss, executingSignal.assetClass, executingSignal.symbol)} (Coupe automatique si retournement)
                       </span>
                     </div>
                     <div className="flex justify-between py-2 border-b border-slate-800">
                       <span className="text-slate-400">Objectif Take Profit</span>
                       <span className="font-mono font-bold text-emerald-400">
-                        ${executingSignal.takeProfit1.toFixed(2)} (Encaissement automatique au TP)
+                        {formatSigPrice(executingSignal.takeProfit1, executingSignal.assetClass, executingSignal.symbol)} (Encaissement automatique au TP)
                       </span>
                     </div>
                   </div>
@@ -1387,6 +1561,55 @@ export const ExpertSignalsPage: React.FC = () => {
                         })}
                       </span>
                     </div>
+
+                    {(() => {
+                      if (executingSignal.side !== 'BUY') return null;
+                      const targetClass = resolveSignalWalletClass(executingSignal.assetClass, executingSignal.symbol);
+                      const card = walletDeck?.cards.find((c) => c.assetClass === targetClass);
+                      const cardBal = card?.allocatedCash ?? 0;
+                      const needed = executingSignal.entryPrice * orderQuantity;
+                      const enough = Boolean(card) && cardBal >= needed;
+                      return (
+                        <div
+                          className={`mt-3 rounded-xl border p-3 text-xs space-y-1.5 ${
+                            enough
+                              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                              : 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-mono">
+                            <span className="flex items-center gap-1.5 font-semibold">
+                              <CreditCard className="w-3.5 h-3.5" />
+                              {card ? card.cardLabel : `Carte ${classDisplayName(targetClass)} absente`}
+                            </span>
+                            <span className="font-bold tabular-nums">
+                              Disponible : ${cardBal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                          {!enough && (
+                            <div className="text-[11px] leading-relaxed flex flex-col gap-1.5">
+                              <span>
+                                {!card
+                                  ? `Aucune carte active pour « ${classDisplayName(targetClass)} ». `
+                                  : `Solde de carte insuffisant (requis $${needed.toFixed(2)}, disponible $${cardBal.toFixed(2)}). `}
+                                La Carte Liquidité ($
+                                {(walletDeck?.freeLiquidityCash ?? 0).toLocaleString('en-US', {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}
+                                ) ne paie pas directement les achats.
+                              </span>
+                              <Link
+                                to="/app/wallet"
+                                className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 font-semibold underline w-fit"
+                              >
+                                <Wallet className="w-3 h-3" /> Transférer depuis Carte Liquidité → Mes Cartes
+                              </Link>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   <div className="flex items-center gap-3">
@@ -1397,24 +1620,37 @@ export const ExpertSignalsPage: React.FC = () => {
                     >
                       Annuler
                     </button>
-                    <button
-                      type="button"
-                      onClick={handleConfirmOrder}
-                      disabled={executingOrder}
-                      className="flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 transition-all shadow-lg shadow-emerald-600/20 disabled:opacity-50 flex items-center justify-center gap-2"
-                    >
-                      {executingOrder ? (
-                        <>
-                          <RefreshCw className="w-4 h-4 animate-spin" />
-                          <span>Exécution...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Zap className="w-4 h-4" />
-                          <span>Confirmer le Trade au Marché Réel</span>
-                        </>
-                      )}
-                    </button>
+                    {(() => {
+                      const targetClass = resolveSignalWalletClass(executingSignal.assetClass, executingSignal.symbol);
+                      const card = walletDeck?.cards.find((c) => c.assetClass === targetClass);
+                      const needed = executingSignal.entryPrice * orderQuantity;
+                      const blockedByCard =
+                        executingSignal.side === 'BUY' &&
+                        walletDeck !== null &&
+                        (!card || card.allocatedCash < needed);
+                      return (
+                        <button
+                          type="button"
+                          onClick={handleConfirmOrder}
+                          disabled={executingOrder || blockedByCard}
+                          className="flex-1 py-2.5 px-4 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 active:scale-95 transition-all shadow-lg shadow-emerald-600/20 disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                        >
+                          {executingOrder ? (
+                            <>
+                              <RefreshCw className="w-4 h-4 animate-spin" />
+                              <span>Exécution...</span>
+                            </>
+                          ) : (
+                            <>
+                              <Zap className="w-4 h-4" />
+                              <span>
+                                {blockedByCard ? 'Alimenter la carte requise' : 'Confirmer le Trade au Marché Réel'}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                      );
+                    })()}
                   </div>
                 </>
               )}

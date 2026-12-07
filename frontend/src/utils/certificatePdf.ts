@@ -188,18 +188,25 @@ export function generateCertificatePdf(data: CertificateData): void {
   doc.setTextColor(148, 163, 184);
   doc.text('Seuil requis : ≥ 75%', cardX + 30, cardY + 23, { align: 'center' });
 
-  // Colonne 2 : Mention académique
+  // Colonne 2 : Mention académique (personnalisée par la récompense Admin si attribuée)
+  const officialMention = badge.reward?.honorsTitle
+    ? badge.reward.honorsTitle.toUpperCase()
+    : 'FÉLICITATIONS DU JURY';
+  const mentionSubtitle = badge.reward?.vipPrivilegeLabel
+    ? badge.reward.vipPrivilegeLabel
+    : 'Compétences de Marché Validées';
+
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(148, 163, 184);
   doc.text('MENTION OBTENUE', cardX + 95, cardY + 8, { align: 'center' });
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10.5);
+  doc.setFontSize(officialMention.length > 28 ? 8.5 : 10);
   doc.setTextColor(245, 158, 11); // Gold
-  doc.text('FÉLICITATIONS DU JURY', cardX + 95, cardY + 16, { align: 'center' });
-  doc.setFontSize(7);
+  doc.text(officialMention.slice(0, 42), cardX + 95, cardY + 16, { align: 'center' });
+  doc.setFontSize(6.8);
   doc.setTextColor(203, 213, 225);
-  doc.text('Compétences de Marché Validées', cardX + 95, cardY + 23, { align: 'center' });
+  doc.text(mentionSubtitle.slice(0, 48), cardX + 95, cardY + 23, { align: 'center' });
 
   // Colonne 3 : Date de Délivrance
   const dateFormatted = badge.unlockedAt
@@ -217,6 +224,25 @@ export function generateCertificatePdf(data: CertificateData): void {
   doc.setFontSize(7);
   doc.setTextColor(148, 163, 184);
   doc.text('Enregistré au registre central', cardX + 160, cardY + 23, { align: 'center' });
+
+  // Ruban officiel de récompense Admin (si récompense accordée)
+  if (badge.reward) {
+    const rewardParts: string[] = [];
+    if (badge.reward.cashBonusAmount && badge.reward.cashBonusAmount > 0) {
+      rewardParts.push(`+$${Number(badge.reward.cashBonusAmount).toLocaleString('en-US')} Bonus Portefeuille`);
+    }
+    if (badge.reward.xpBonusPoints && badge.reward.xpBonusPoints > 0) {
+      rewardParts.push(`+${badge.reward.xpBonusPoints} XP Académie`);
+    }
+    if (badge.reward.vipPrivilegeLabel) {
+      rewardParts.push(badge.reward.vipPrivilegeLabel);
+    }
+    const rewardBanner = `RÉCOMPENSE OFFICIELLE ADMIN : ${rewardParts.join('  •  ')}`;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(52, 211, 153); // Emerald-400
+    doc.text(rewardBanner.slice(0, 118), width / 2, cardY + cardH + 4.5, { align: 'center' });
+  }
 
   // =========================================================================
   // 7. SCEAU DORÉ & SIGNATURES OFFICIELLES

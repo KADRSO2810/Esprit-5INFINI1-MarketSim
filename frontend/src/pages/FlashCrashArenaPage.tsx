@@ -1,1495 +1,1197 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
-import { AppShell } from '../components/layout/AppShell';
-import { useToast, PageTransition } from '../components/ui';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { Client, IMessage } from '@stomp/stompjs';
 import {
-  ArenaBoss,
-  ArenaCrisisEvent,
-  ArenaRunResponse,
-  ArenaLeaderboardEntry,
-  getArenaBosses,
-  recordArenaRun,
-  getArenaLeaderboard,
-  getMyArenaHistory,
-} from '../api/arena';
-import {
-  FALLBACK_BOSSES,
-  FALLBACK_LEADERBOARD,
-} from '../api/arenaFallbacks';
-import {
-  Flame,
-  Zap,
-  Shield,
-  ShieldAlert,
-  Trophy,
-  RotateCcw,
-  Play,
-  Volume2,
-  VolumeX,
-  Sparkles,
-  Info,
-  History,
-  ArrowDownRight,
-  ArrowUpRight,
-  Radio,
+  ArrowLeft,
+  Copy,
+  Check,
+  Crown,
+  Wifi,
+  WifiOff,
+  Bot,
+  Rocket,
+  Clock,
+  TrendingUp,
+  TrendingDown,
+  Lock,
+  AlertTriangle,
+  Newspaper,
+  ListChecks,
+  BarChart3,
+  UserCheck,
+  Trash2,
 } from 'lucide-react';
-
-type StanceType = 'NEUTRAL' | 'HEDGE_GOLD' | 'SHORT' | 'CASH' | 'BUY_THE_DIP';
-
-interface PortfolioSimulationState {
-  equity: number;
-  initialEquity: number;
-  cashPct: number;
-  equityLongPct: number;
-  equityShortPct: number;
-  goldPct: number;
-  stance: StanceType;
-  hedgesCount: number;
-  actionsTaken: number;
-  peakEquity: number;
-  maxDrawdownPct: number;
-  equityHistory: number[];
-  activeNews: ArenaCrisisEvent | null;
-}
+import { AppShell } from '../components/layout/AppShell';
+import { AssetLogo } from '../components/ui';
+import { getAssetDisplay } from '../utils/assetCatalog';
+import { useAuth } from '../context/AuthContext';
+import {
+  ArenaAssetMeta,
+  ArenaPresetSession,
+  ArenaRoomState,
+  ArenaRoomSummary,
+  ArenaSeriesResponse,
+  ArenaTimeframe,
+  CreateRoomPayload,
+  GmLaunchFuturePayload,
+  GmMomentPayload,
+  GmPassSessionPayload,
+  createArenaRoom,
+  deleteArenaRoom,
+  getArenaAssets,
+  getArenaPresets,
+  getArenaRoomCandles,
+  getArenaRoomState,
+  gmControlMoment,
+  gmLaunchFuture,
+  gmPassSession,
+  joinArenaRoom,
+  listArenaRooms,
+  submitArenaFutureOrder,
+  submitArenaSpotOrder,
+} from '../api/arena';
+import { HistoricalArenaChart } from '../components/arena/HistoricalArenaChart';
+import { GameMasterPanel } from '../components/arena/GameMasterPanel';
+import { ArenaLobbyView } from '../components/arena/ArenaLobbyView';
 
 export const FlashCrashArenaPage: React.FC = () => {
-  const toast = useToast();
+  const { user } = useAuth();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const roomParam = searchParams.get('room');
 
-  const [activeTab, setActiveTab] = useState<'arena' | 'leaderboard' | 'history'>('arena');
-  const [bosses, setBosses] = useState<ArenaBoss[]>(FALLBACK_BOSSES);
-  const [selectedBoss, setSelectedBoss] = useState<ArenaBoss | null>(FALLBACK_BOSSES[0]);
-  const [leaderboard, setLeaderboard] = useState<ArenaLeaderboardEntry[]>(FALLBACK_LEADERBOARD);
-  const [myHistory, setMyHistory] = useState<ArenaRunResponse[]>(() => {
+  // Lobby Catalog & Lists
+  const [presets, setPresets] = useState<ArenaPresetSession[]>([]);
+  const [assets, setAssets] = useState<ArenaAssetMeta[]>([]);
+  const [rooms, setRooms] = useState<ArenaRoomSummary[]>([]);
+  const [creating, setCreating] = useState(false);
+
+  // Active Room State
+  const [room, setRoom] = useState<ArenaRoomState | null>(null);
+  const [selectedSymbol, setSelectedSymbol] = useState<string>('^GSPC');
+  const [viewTimeframe, setViewTimeframe] = useState<ArenaTimeframe>('1D');
+  const [chartSeries, setChartSeries] = useState<ArenaSeriesResponse | null>(null);
+  const [chartLoading, setChartLoading] = useState(false);
+  const [busyAction, setBusyAction] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [confirmDeleteActiveRoom, setConfirmDeleteActiveRoom] = useState(false);
+  const [toast, setToast] = useState<{ type: 'ok' | 'err'; msg: string } | null>(null);
+
+  // Trader Execution Ticket
+  const [orderTab, setOrderTab] = useState<'spot' | 'futures'>('spot');
+  const [spotUsd, setSpotUsd] = useState<number>(15000);
+  const [futDirection, setFutDirection] = useState<'LONG' | 'SHORT'>('LONG');
+  const [futLeverage, setFutLeverage] = useState<number>(3);
+  const [futMargin, setFutMargin] = useState<number>(10000);
+  const [futDelay, setFutDelay] = useState<number>(0);
+  const [futExpiry, setFutExpiry] = useState<number>(10);
+
+  // Bottom Portfolio Tabs
+  const [bottomTab, setBottomTab] = useState<'positions' | 'events' | 'trades'>('positions');
+  const stompRef = useRef<Client | null>(null);
+
+  const notify = (type: 'ok' | 'err', msg: string) => {
+    setToast({ type, msg });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.msg === msg ? null : prev));
+    }, 4500);
+  };
+
+  const loadLobby = useCallback(async () => {
     try {
-      const stored = localStorage.getItem('arena_local_runs');
-      return stored ? JSON.parse(stored) : [];
-    } catch {
-      return [];
+      const [p, a, r] = await Promise.all([
+        getArenaPresets(),
+        getArenaAssets(),
+        listArenaRooms().catch(() => []),
+      ]);
+      setPresets(p);
+      setAssets(a);
+      setRooms(r);
+    } catch (err) {
+      console.error('Arena lobby load error', err);
     }
-  });
-
-  // Simulation State
-  const [gameActive, setGameActive] = useState<boolean>(false);
-  const [gameTime, setGameTime] = useState<number>(0);
-  const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
-  const [portfolio, setPortfolio] = useState<PortfolioSimulationState>({
-    equity: 100000,
-    initialEquity: 100000,
-    cashPct: 0.1,
-    equityLongPct: 0.9,
-    equityShortPct: 0.0,
-    goldPct: 0.0,
-    stance: 'NEUTRAL',
-    hedgesCount: 0,
-    actionsTaken: 0,
-    peakEquity: 100000,
-    maxDrawdownPct: 0.0,
-    equityHistory: [100000],
-    activeNews: null,
-  });
-
-  const [runResult, setRunResult] = useState<ArenaRunResponse | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-
-  // Audio Context Ref for synthetic procedural sounds
-  const audioCtxRef = useRef<AudioContext | null>(null);
-
-  // Play synthetic tone without external audio files
-  const playSfx = useCallback((type: 'news' | 'hedge' | 'warning' | 'win' | 'loss') => {
-    if (!audioEnabled) return;
-    try {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!audioCtxRef.current) {
-        audioCtxRef.current = new AudioCtx();
-      }
-      const ctx = audioCtxRef.current;
-      if (ctx.state === 'suspended') {
-        ctx.resume();
-      }
-
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-
-      const now = ctx.currentTime;
-      if (type === 'news') {
-        osc.frequency.setValueAtTime(440, now);
-        osc.frequency.exponentialRampToValueAtTime(880, now + 0.15);
-        gain.gain.setValueAtTime(0.12, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.25);
-        osc.start(now);
-        osc.stop(now + 0.25);
-      } else if (type === 'hedge') {
-        osc.frequency.setValueAtTime(523.25, now);
-        osc.frequency.exponentialRampToValueAtTime(659.25, now + 0.1);
-        gain.gain.setValueAtTime(0.1, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.2);
-        osc.start(now);
-        osc.stop(now + 0.2);
-      } else if (type === 'warning') {
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(220, now);
-        osc.frequency.linearRampToValueAtTime(180, now + 0.2);
-        gain.gain.setValueAtTime(0.15, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.3);
-        osc.start(now);
-        osc.stop(now + 0.3);
-      } else if (type === 'win') {
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(523.25, now);
-        osc.frequency.setValueAtTime(659.25, now + 0.15);
-        osc.frequency.setValueAtTime(783.99, now + 0.3);
-        osc.frequency.setValueAtTime(1046.5, now + 0.45);
-        gain.gain.setValueAtTime(0.15, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.7);
-        osc.start(now);
-        osc.stop(now + 0.7);
-      } else if (type === 'loss') {
-        osc.type = 'sawtooth';
-        osc.frequency.setValueAtTime(300, now);
-        osc.frequency.exponentialRampToValueAtTime(90, now + 0.6);
-        gain.gain.setValueAtTime(0.2, now);
-        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.65);
-        osc.start(now);
-        osc.stop(now + 0.65);
-      }
-    } catch {
-      // Audio might be blocked by autoplay policies
-    }
-  }, [audioEnabled]);
-
-  // Load initial data (synchronise silencieusement avec le backend s'il est actif)
-  useEffect(() => {
-    let isMounted = true;
-    const fetchData = async () => {
-      try {
-        const [bossesRes, lbRes, histRes] = await Promise.allSettled([
-          getArenaBosses(),
-          getArenaLeaderboard(),
-          getMyArenaHistory(),
-        ]);
-
-        if (!isMounted) return;
-
-        if (bossesRes.status === 'fulfilled' && bossesRes.value && bossesRes.value.length > 0) {
-          setBosses(bossesRes.value);
-          setSelectedBoss((prev) =>
-            prev ? bossesRes.value.find((b) => b.id === prev.id) || bossesRes.value[0] : bossesRes.value[0]
-          );
-        }
-        if (lbRes.status === 'fulfilled' && lbRes.value && lbRes.value.length > 0) {
-          setLeaderboard(lbRes.value);
-        }
-        if (histRes.status === 'fulfilled' && histRes.value && histRes.value.length > 0) {
-          setMyHistory(histRes.value);
-        }
-      } catch (err) {
-        console.warn('Mode hors-ligne / fallback arène activé:', err);
-      }
-    };
-    fetchData();
-    return () => {
-      isMounted = false;
-    };
   }, []);
 
-  // Start Simulation
-  const handleStartRun = (boss: ArenaBoss) => {
-    setSelectedBoss(boss);
-    setGameTime(0);
-    setRunResult(null);
-    setPortfolio({
-      equity: boss.initialEquity,
-      initialEquity: boss.initialEquity,
-      cashPct: 0.1,
-      equityLongPct: 0.9,
-      equityShortPct: 0.0,
-      goldPct: 0.0,
-      stance: 'NEUTRAL',
-      hedgesCount: 0,
-      actionsTaken: 0,
-      peakEquity: boss.initialEquity,
-      maxDrawdownPct: 0.0,
-      equityHistory: [boss.initialEquity],
-      activeNews: null,
-    });
-    setGameActive(true);
-    playSfx('news');
-    toast.info(`Combat engagé contre ${boss.name} ! Tenez 180 secondes.`);
-  };
-
-  // Switch Stance Tactics
-  const handleSetStance = (newStance: StanceType) => {
-    if (!gameActive || portfolio.stance === newStance) return;
-
-    playSfx('hedge');
-    setPortfolio((prev) => {
-      let cash = 0.1;
-      let long = 0.9;
-      let short = 0.0;
-      let gold = 0.0;
-      let newHedges = prev.hedgesCount;
-
-      if (newStance === 'HEDGE_GOLD') {
-        cash = 0.1;
-        long = 0.45;
-        gold = 0.45;
-        short = 0.0;
-        newHedges += 1;
-        toast.success('🛡️ Couverture Or Physique & Safe-Havens activée (45% GLD)');
-      } else if (newStance === 'SHORT') {
-        cash = 0.2;
-        long = 0.0;
-        short = 0.8;
-        gold = 0.0;
-        newHedges += 1;
-        toast.warning('📉 Panic Short activé : Position baissière nette (Bêta Inversé)');
-      } else if (newStance === 'CASH') {
-        cash = 1.0;
-        long = 0.0;
-        short = 0.0;
-        gold = 0.0;
-        newHedges += 1;
-        toast.info('💵 Flight to Cash : 100% Liquidités sécurisées');
-      } else if (newStance === 'BUY_THE_DIP') {
-        cash = 0.0;
-        long = 1.8; // Levier x1.8
-        short = 0.0;
-        gold = 0.0;
-        toast.warning('🚀 Buy the Dip : Levier agressif x1.8 au rebond !');
-      } else {
-        // NEUTRAL
-        cash = 0.1;
-        long = 0.9;
-        short = 0.0;
-        gold = 0.0;
-        toast.info('🔄 Exposition normale rétablie');
-      }
-
-      return {
-        ...prev,
-        stance: newStance,
-        cashPct: cash,
-        equityLongPct: long,
-        equityShortPct: short,
-        goldPct: gold,
-        hedgesCount: newHedges,
-        actionsTaken: prev.actionsTaken + 1,
-      };
-    });
-  };
-
-  // End of Run Handler (Victory or Liquidation)
-  const finishRun = useCallback(
-    async (finalEquity: number, maxDd: number, survived: boolean, timeSpent: number) => {
-      if (!selectedBoss || isSubmitting) return;
-
-      setGameActive(false);
-      setIsSubmitting(true);
-
-      if (survived) {
-        playSfx('win');
-      } else {
-        playSfx('loss');
-      }
-
-      // Pré-calcul du résultat local (garantit l'affichage immédiat du debrief et sauvegarde même hors-ligne)
-      const initialEq = selectedBoss.initialEquity;
-      const netPnl = finalEquity - initialEq;
-      const returnPct = initialEq > 0 ? (netPnl / initialEq) * 100 : -100;
-
-      let rankGrade: 'SSS' | 'S' | 'A' | 'B' | 'C' | 'F' = 'F';
-      if (survived && finalEquity > 8000) {
-        if (netPnl > 0 && maxDd <= 12) rankGrade = 'SSS';
-        else if (netPnl >= -5000 && maxDd <= 20) rankGrade = 'S';
-        else if (finalEquity >= initialEq * 0.8) rankGrade = 'A';
-        else if (finalEquity >= initialEq * 0.6) rankGrade = 'B';
-        else rankGrade = 'C';
-      }
-
-      const score = Math.max(
-        100,
-        Math.min(
-          5000,
-          Math.round(
-            (finalEquity / initialEq) * 1800 +
-              (survived ? 1200 : 0) -
-              maxDd * 12 +
-              Math.min(800, portfolio.hedgesCount * 150)
-          )
-        )
-      );
-
-      const feedback =
-        rankGrade === 'SSS'
-          ? "Performance d'élite absolue. Vos couvertures contrariantes et votre timing sur les actifs refuges ont généré un PnL positif en pleine tempête. Vous rejoignez le top 1% des quants mondiaux."
-          : rankGrade === 'S'
-          ? `Excellente résilience macroéconomique. Le capital est intact avec un drawdown remarquablement contenu à ${maxDd.toFixed(1)}%. Vos réflexes sur les safe-havens ont sauvé votre desk.`
-          : rankGrade === 'A'
-          ? `Gestion du risque robuste. Vous survivez au choc avec plus de 80% de votre capital de départ ($${finalEquity.toFixed(0)}). Pensez à déclencher vos hedges encore plus tôt pour décrocher le rang S.`
-          : rankGrade === 'B'
-          ? `Survie assurée mais éprouvante. Le portefeuille a absorbé un drawdown significatif (${maxDd.toFixed(1)}%). Votre exposition en actions est restée trop lourde au cœur du débouclage de levier.`
-          : rankGrade === 'C'
-          ? "Survie in extremis. Votre capital a frôlé la liquidation forcée. En situation de panique macroéconomique, la règle de base est de basculer en 'Flight to Cash' sans hésitation."
-          : "LIQUIDATION TOTALE (Game Over). L'emballement de la volatilité a englouti votre marge. Lors des prochains runs, activez immédiatement le Hedge Or ou le refuge 100% Cash dès les premiers avertissements d'urgence.";
-
-      const localResult: ArenaRunResponse = {
-        id: Date.now(),
-        bossId: selectedBoss.id,
-        bossName: selectedBoss.name,
-        initialEquity: initialEq,
-        finalEquity: Math.round(finalEquity * 100) / 100,
-        netPnl: Math.round(netPnl * 100) / 100,
-        returnPct: Math.round(returnPct * 100) / 100,
-        maxDrawdownPct: Math.round(maxDd * 100) / 100,
-        survivalSeconds: timeSpent,
-        survived: survived,
-        rankGrade: rankGrade,
-        score: score,
-        xpEarned: Math.max(50, Math.round(score / 5)),
-        titleEarned:
-          rankGrade === 'SSS'
-            ? 'Légende Vivante du Risque Macro'
-            : rankGrade === 'S'
-            ? 'Grand Maître des Chocs Systémiques'
-            : 'Gestionnaire de Crise Institutionnel',
-        auditFeedback: feedback,
-        createdAt: new Date().toISOString(),
-      };
-
-      try {
-        const response = await recordArenaRun({
-          bossId: selectedBoss.id,
-          initialEquity: selectedBoss.initialEquity,
-          finalEquity: Math.round(finalEquity * 100) / 100,
-          maxDrawdownPct: Math.round(maxDd * 100) / 100,
-          survivalSeconds: timeSpent,
-          survived: survived,
-          actionsTaken: portfolio.actionsTaken,
-          hedgesCount: portfolio.hedgesCount,
-        });
-
-        setRunResult(response);
-        setMyHistory((prev) => [response, ...prev.filter((p) => p.id !== response.id)]);
-
-        const [updatedLb] = await Promise.all([
-          getArenaLeaderboard().catch(() => null),
-        ]);
-        if (updatedLb) setLeaderboard(updatedLb);
-
-        if (survived) {
-          toast.success(`VICTOIRE ! Rang ${response.rankGrade} obtenu (+${response.score} pts)`);
-        } else {
-          toast.error(`LIQUIDATION ! Votre desk a été englouti. Rang F.`);
-        }
-      } catch (err) {
-        console.warn('Backend non joignable pour persistance, sauvegarde locale:', err);
-        setRunResult(localResult);
-        setMyHistory((prev) => {
-          const next = [localResult, ...prev];
-          try {
-            localStorage.setItem('arena_local_runs', JSON.stringify(next));
-          } catch {}
-          return next;
-        });
-
-        if (survived) {
-          toast.success(`VICTOIRE ! Rang ${localResult.rankGrade} obtenu (+${localResult.score} pts)`);
-        } else {
-          toast.error(`LIQUIDATION ! Votre desk a été englouti. Rang F.`);
-        }
-      } finally {
-        setIsSubmitting(false);
-      }
-    },
-    [selectedBoss, isSubmitting, portfolio.actionsTaken, portfolio.hedgesCount, playSfx, toast]
-  );
-
-  // Simulation Game Tick (1 second = 1 game step)
   useEffect(() => {
-    if (!gameActive || !selectedBoss) return;
+    loadLobby();
+  }, [loadLobby]);
 
-    const timer = setInterval(() => {
-      setGameTime((prevTime) => {
-        const nextTime = prevTime + 1;
-        const totalDuration = selectedBoss.durationSeconds || 180;
+  const syncStateFromRoom = useCallback((nextRoom: ArenaRoomState) => {
+    setRoom(nextRoom);
+    setSelectedSymbol((prev) =>
+      nextRoom.assets.some((a) => a.symbol === prev) ? prev : nextRoom.assets[0]?.symbol || '^GSPC'
+    );
+  }, []);
 
-        // Check if finished by time
-        if (nextTime >= totalDuration) {
-          clearInterval(timer);
-          finishRun(portfolio.equity, portfolio.maxDrawdownPct, true, totalDuration);
-          return totalDuration;
-        }
-
-        // Current trajectory step
-        const trajectory = selectedBoss.priceTrajectory || [];
-        const currentTick = trajectory[nextTime] || trajectory[trajectory.length - 1];
-        const prevTick = trajectory[prevTime] || trajectory[0];
-
-        // Market tick return
-        const marketStepReturn =
-          prevTick && prevTick.price > 0
-            ? (currentTick.price - prevTick.price) / prevTick.price
-            : 0;
-
-        // Gold return during stress (tends to appreciate during big drops)
-        const goldStepReturn =
-          marketStepReturn < 0
-            ? Math.abs(marketStepReturn) * 0.45
-            : marketStepReturn * -0.15;
-
-        // Calculate portfolio PnL impact based on active stance
-        setPortfolio((prev) => {
-          const longImpact = prev.equityLongPct * marketStepReturn;
-          const shortImpact = prev.equityShortPct * -marketStepReturn; // Inverse return
-          const goldImpact = prev.goldPct * goldStepReturn;
-          const totalPortfolioStepReturn = longImpact + shortImpact + goldImpact;
-
-          const updatedEquity = Math.max(0, prev.equity * (1.0 + totalPortfolioStepReturn));
-          const updatedPeak = Math.max(prev.peakEquity, updatedEquity);
-          const currentDd =
-            updatedPeak > 0 ? ((updatedPeak - updatedEquity) / updatedPeak) * 100 : 0;
-          const updatedMaxDd = Math.max(prev.maxDrawdownPct, currentDd);
-
-          // Check Liquidation Condition (< $10,000 Equity or 90% loss)
-          if (updatedEquity <= 8000) {
-            clearInterval(timer);
-            setTimeout(() => {
-              finishRun(updatedEquity, updatedMaxDd, false, nextTime);
-            }, 100);
-          }
-
-          // Heartbeat warning audio when equity is low
-          if (updatedEquity < 30000 && nextTime % 3 === 0) {
-            playSfx('warning');
-          }
-
-          // Check if a breaking news event triggers at this second
-          const triggeredEvent = selectedBoss.events.find((e) => e.timeSec === nextTime);
-          if (triggeredEvent) {
-            playSfx('news');
-          }
-
-          return {
-            ...prev,
-            equity: updatedEquity,
-            peakEquity: updatedPeak,
-            maxDrawdownPct: updatedMaxDd,
-            equityHistory: [...prev.equityHistory, updatedEquity],
-            activeNews: triggeredEvent || prev.activeNews,
-          };
-        });
-
-        return nextTime;
+  // Load room from URL ?room=ARENA-XXXX if present
+  useEffect(() => {
+    if (!roomParam) return;
+    getArenaRoomState(roomParam)
+      .then((r) => {
+        syncStateFromRoom(r);
+        setViewTimeframe(r.activeTimeframe);
+      })
+      .catch((err) => {
+        notify('err', err?.response?.data?.message || 'Salle introuvable');
       });
-    }, 1000);
+  }, [roomParam, syncStateFromRoom]);
 
-    return () => clearInterval(timer);
-  }, [gameActive, selectedBoss, finishRun, playSfx, portfolio.equity, portfolio.maxDrawdownPct]);
+  // STOMP WebSocket subscription for live multi-player / GM synchronization
+  useEffect(() => {
+    if (!room?.roomCode) return;
 
-  // Current Boss Trajectory Price & VIX
-  const currentTick =
-    selectedBoss && selectedBoss.priceTrajectory
-      ? selectedBoss.priceTrajectory[Math.min(gameTime, selectedBoss.priceTrajectory.length - 1)]
-      : null;
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const host = window.location.hostname || 'localhost';
+    const wsUrl = `${protocol}//${host}:8081/ws`;
 
-  const currentPrice = currentTick ? currentTick.price : selectedBoss?.initialPrice || 0;
-  const currentVix = currentTick ? currentTick.vix : 20;
-  const marketReturnPct = currentTick ? currentTick.marketReturnPct : 0;
+    const client = new Client({
+      brokerURL: wsUrl,
+      reconnectDelay: 3000,
+      heartbeatIncoming: 4000,
+      heartbeatOutgoing: 4000,
+      debug: () => {},
+      onConnect: () => {
+        setWsConnected(true);
+        client.subscribe(`/topic/arena-rooms/${room.roomCode}`, (message: IMessage) => {
+          try {
+            const payload = JSON.parse(message.body);
+            if (payload?.deleted) {
+              setRoom(null);
+              setSearchParams({});
+              setConfirmDeleteActiveRoom(false);
+              loadLobby();
+              notify('ok', `La salle ${payload.roomCode || room.roomCode} a été supprimée.`);
+              return;
+            }
+            syncStateFromRoom(payload as ArenaRoomState);
+          } catch (e) {
+            console.error('STOMP Arena parse error', e);
+          }
+        });
+      },
+      onDisconnect: () => setWsConnected(false),
+      onStompError: () => setWsConnected(false),
+    });
 
-  // Health Bar % (Equity / Initial Equity)
-  const healthPct = Math.max(
-    0,
-    Math.min(100, (portfolio.equity / (selectedBoss?.initialEquity || 100000)) * 100)
-  );
+    client.activate();
+    stompRef.current = client;
+
+    return () => {
+      client.deactivate();
+      stompRef.current = null;
+      setWsConnected(false);
+    };
+  }, [room?.roomCode, syncStateFromRoom]);
+
+  // Fetch multi-timeframe OHLCV candles clipped strictly at room's current cursor
+  useEffect(() => {
+    if (!room?.roomCode || !selectedSymbol) return;
+    let active = true;
+    setChartLoading(true);
+    getArenaRoomCandles(room.roomCode, selectedSymbol, viewTimeframe)
+      .then((res) => {
+        if (active) setChartSeries(res);
+      })
+      .catch((err) => {
+        console.error('Chart fetch error', err);
+      })
+      .finally(() => {
+        if (active) setChartLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [room?.roomCode, room?.currentStep, room?.sessionIndex, selectedSymbol, viewTimeframe]);
+
+  const handleCreateRoom = async (payload: CreateRoomPayload) => {
+    setCreating(true);
+    try {
+      const created = await createArenaRoom(payload);
+      syncStateFromRoom(created);
+      setViewTimeframe(created.activeTimeframe);
+      setSearchParams({ room: created.roomCode });
+      notify('ok', `Salle ${created.roomCode} lancée ! Vous êtes Meneur de Jeu.`);
+    } catch (err: any) {
+      notify('err', err?.response?.data?.message || 'Erreur lors de la création de la room.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleJoinRoom = async (code: string) => {
+    setCreating(true);
+    try {
+      const joined = await joinArenaRoom(code);
+      syncStateFromRoom(joined);
+      setViewTimeframe(joined.activeTimeframe);
+      setSearchParams({ room: joined.roomCode });
+      notify('ok', `Connecté à la salle ${joined.roomCode}.`);
+    } catch (err: any) {
+      notify('err', err?.response?.data?.message || 'Impossible de rejoindre cette room.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleOpenRoom = async (code: string) => {
+    setCreating(true);
+    try {
+      const state = await joinArenaRoom(code);
+      syncStateFromRoom(state);
+      setViewTimeframe(state.activeTimeframe);
+      setSearchParams({ room: state.roomCode });
+    } catch (err: any) {
+      notify('err', err?.response?.data?.message || 'Erreur ouverture room.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleDeleteRoom = async (code: string) => {
+    setBusyAction(true);
+    try {
+      await deleteArenaRoom(code);
+      setRooms((prev) => prev.filter((r) => r.roomCode !== code));
+      if (room?.roomCode === code) {
+        setRoom(null);
+        setSearchParams({});
+        setConfirmDeleteActiveRoom(false);
+      }
+      notify('ok', `Salle ${code} supprimée avec succès.`);
+      loadLobby();
+    } catch (err: any) {
+      notify('err', err?.response?.data?.message || 'Impossible de supprimer cette salle.');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const runAction = async (fn: () => Promise<ArenaRoomState>, okMsg?: string) => {
+    setBusyAction(true);
+    try {
+      const updated = await fn();
+      syncStateFromRoom(updated);
+      if (okMsg) notify('ok', okMsg);
+    } catch (err: any) {
+      notify('err', err?.response?.data?.message || 'Opération refusée');
+    } finally {
+      setBusyAction(false);
+    }
+  };
+
+  const handleGmMoment = async (payload: GmMomentPayload) => {
+    if (!room) return;
+    await runAction(async () => {
+      const next = await gmControlMoment(room.roomCode, payload);
+      if (payload.action === 'SET_TIMEFRAME' && payload.timeframe) {
+        setViewTimeframe(payload.timeframe);
+      }
+      return next;
+    });
+  };
+
+  const handleGmLaunchFuture = async (payload: GmLaunchFuturePayload) => {
+    if (!room) return;
+    await runAction(
+      () => gmLaunchFuture(room.roomCode, payload),
+      payload.mode === 'COLLECTIVE_EXECUTE' ? 'Achat Futur collectif lancé !' : undefined
+    );
+  };
+
+  const handleGmPassSession = async (payload: GmPassSessionPayload) => {
+    if (!room) return;
+    await runAction(async () => {
+      const next = await gmPassSession(room.roomCode, payload);
+      setViewTimeframe(next.activeTimeframe);
+      return next;
+    }, 'Passage à la session historique suivante effectué !');
+  };
+
+  const myParticipant = useMemo(() => {
+    if (!room || !user) return null;
+    return room.participants.find((p) => p.userId === user.id && !p.isAiBot) || null;
+  }, [room, user]);
+
+  const isGameMaster = Boolean(room && user && room.hostUserId === user.id);
+  const currentQuote = room?.assetQuotes?.[selectedSymbol];
+  const mySpotPos = myParticipant?.positions.find((p) => p.symbol === selectedSymbol);
+  const tradingBlocked = Boolean(!room || room.ordersFrozen || room.status === 'SETTLED');
+
+  const copyCode = () => {
+    if (!room) return;
+    navigator.clipboard.writeText(room.roomCode);
+    setCopiedCode(true);
+    setTimeout(() => setCopiedCode(false), 1800);
+  };
+
+  const fmtUsd = (val?: number | null) => {
+    if (val == null || !Number.isFinite(val)) return '—';
+    return `$${val.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  };
+
+  const progressPct =
+    room && room.totalSteps > 1
+      ? Math.min(100, Math.round((room.currentStep / (room.totalSteps - 1)) * 100))
+      : 0;
 
   return (
-    <AppShell
-      title="Flash Crash Arena"
-      section="E-Sport & Survie Macro"
-      badge="LIVE ARENA 2026"
-      equityBadge={portfolio.equity}
-    >
-      <PageTransition>
-        <div className="space-y-6">
-          {/* Header Banner */}
-          <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-rose-950/40 to-slate-900 border border-rose-500/30 p-6 shadow-2xl backdrop-blur-xl">
-            <div className="absolute -right-16 -top-16 w-64 h-64 bg-rose-500/10 rounded-full blur-3xl pointer-events-none" />
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 relative z-10">
-              <div className="space-y-1">
+    <AppShell title="Flash Crash Arena · 1970–2023">
+      <div className="max-w-[1560px] mx-auto px-3 md:px-6 py-5 space-y-5">
+        {toast && (
+          <div
+            className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-2xl border shadow-2xl text-xs font-semibold flex items-center gap-2 backdrop-blur-xl ${
+              toast.type === 'ok'
+                ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-200'
+                : 'bg-rose-950/90 border-rose-500/50 text-rose-200'
+            }`}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{toast.msg}</span>
+          </div>
+        )}
+
+        {!room ? (
+          <ArenaLobbyView
+            presets={presets}
+            assets={assets}
+            rooms={rooms}
+            creating={creating}
+            currentUserId={user?.id}
+            currentUserRole={user?.role}
+            onCreateRoom={handleCreateRoom}
+            onJoinRoom={handleJoinRoom}
+            onOpenRoom={handleOpenRoom}
+            onDeleteRoom={handleDeleteRoom}
+          />
+        ) : (
+          <div className="space-y-4">
+            {/* Live Room Header */}
+            <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4 shadow-xl space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRoom(null);
+                      setSearchParams({});
+                      loadLobby();
+                    }}
+                    className="p-2 rounded-xl bg-slate-900 border border-slate-800 text-slate-300 hover:text-white transition"
+                    title="Retour au Lobby"
+                  >
+                    <ArrowLeft className="w-4 h-4" />
+                  </button>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h1 className="text-lg font-black text-white">{room.title}</h1>
+                      <button
+                        type="button"
+                        onClick={copyCode}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-cyan-300 text-xs font-mono font-bold hover:bg-cyan-500/25 transition"
+                      >
+                        {room.roomCode}
+                        {copiedCode ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      </button>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold ${
+                          room.status === 'ACTIVE'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : room.status === 'ORDERS_FROZEN'
+                            ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+                            : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                        }`}
+                      >
+                        {room.status}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400 font-mono mt-0.5">
+                      <span className="inline-flex items-center gap-1 text-amber-300">
+                        <Crown className="w-3.5 h-3.5" /> GM: {room.hostName}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-cyan-300">
+                        <Clock className="w-3.5 h-3.5" /> Curseur: {room.currentDateLabel}
+                      </span>
+                      <span>
+                        Manche #{room.sessionIndex} · {room.startDate} → {room.endDate}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="flex items-center gap-2">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold uppercase tracking-wider bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                    <Flame className="w-3.5 h-3.5 text-rose-400 animate-pulse" />
-                    Mode Survie Macro · 1s = 1h Marché
-                  </span>
-                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500/10 text-amber-300 border border-amber-500/20">
-                    <Trophy className="w-3 h-3 text-amber-400" />
-                    Rang SSS Élite
+                  {(isGameMaster || user?.role === 'ADMIN') &&
+                    (confirmDeleteActiveRoom ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={busyAction}
+                          onClick={() => handleDeleteRoom(room.roomCode)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold transition disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Confirmer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteActiveRoom(false)}
+                          className="px-2 py-1 rounded-xl bg-slate-800 text-slate-300 text-[11px] font-semibold"
+                        >
+                          Annuler
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteActiveRoom(true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-500/15 hover:bg-rose-600 border border-rose-500/35 text-rose-300 hover:text-white text-[11px] font-bold transition"
+                        title="Supprimer cette salle"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Supprimer la salle
+                      </button>
+                    ))}
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl text-[11px] font-mono border ${
+                      wsConnected
+                        ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+                        : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}
+                  >
+                    {wsConnected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+                    {wsConnected ? 'EN DIRECT' : 'SYNCHRONISÉ'}
                   </span>
                 </div>
-                <h1 className="text-2xl md:text-3xl font-extrabold tracking-tight text-white flex items-center gap-2.5">
-                  Flash Crash Arena <span className="text-rose-400">Boss Fights</span>
-                </h1>
-                <p className="text-sm text-slate-300 max-w-2xl">
-                  Survivez aux 4 pires chocs de l'histoire financière mondiale. Votre capital ($100 000)
-                  est votre barre de vie. Exécutez des couvertures au millimètre pour contrer les cascades
-                  de liquidation.
-                </p>
               </div>
 
-              {/* Navigation Tabs */}
-              <div className="flex items-center gap-1.5 bg-slate-800/80 p-1.5 rounded-xl border border-slate-700/60 self-start md:self-auto">
-                <button
-                  onClick={() => {
-                    if (gameActive && !window.confirm('Quitter le combat en cours ?')) return;
-                    setGameActive(false);
-                    setActiveTab('arena');
-                  }}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                    activeTab === 'arena'
-                      ? 'bg-rose-600 text-white shadow-lg shadow-rose-600/30'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
-                  }`}
-                >
-                  <Flame className="w-3.5 h-3.5" />
-                  L'Arène
-                </button>
-                <button
-                  onClick={() => {
-                    if (gameActive && !window.confirm('Quitter le combat en cours ?')) return;
-                    setGameActive(false);
-                    setActiveTab('leaderboard');
-                  }}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                    activeTab === 'leaderboard'
-                      ? 'bg-amber-600 text-white shadow-lg shadow-amber-600/30'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
-                  }`}
-                >
-                  <Trophy className="w-3.5 h-3.5" />
-                  Podium Mondial
-                </button>
-                <button
-                  onClick={() => {
-                    if (gameActive && !window.confirm('Quitter le combat en cours ?')) return;
-                    setGameActive(false);
-                    setActiveTab('history');
-                  }}
-                  className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold transition-all ${
-                    activeTab === 'history'
-                      ? 'bg-indigo-600 text-white shadow-lg shadow-indigo-600/30'
-                      : 'text-slate-400 hover:text-white hover:bg-slate-700/50'
-                  }`}
-                >
-                  <History className="w-3.5 h-3.5" />
-                  Mes Runs ({myHistory.length})
-                </button>
+              {/* Session Timeline Progress Bar */}
+              <div className="space-y-1">
+                <div className="flex justify-between text-[11px] font-mono text-slate-400">
+                  <span>Avancement de la séance historique</span>
+                  <span>
+                    Bougie {room.currentStep} / {Math.max(1, room.totalSteps - 1)} ({progressPct}%)
+                  </span>
+                </div>
+                <div className="h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-800">
+                  <div
+                    className="h-full bg-gradient-to-r from-cyan-500 via-indigo-500 to-emerald-400 transition-all duration-300"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Multi-Asset Selector Strip */}
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {room.assets.map((meta) => {
+                  const q = room.assetQuotes[meta.symbol];
+                  const active = selectedSymbol === meta.symbol;
+                  const up = (q?.changePct ?? 0) >= 0;
+                  const heldSpot = myParticipant?.positions.find((p) => p.symbol === meta.symbol);
+                  const openFutCount =
+                    myParticipant?.futures.filter(
+                      (f) => f.symbol === meta.symbol && (f.status === 'OPEN' || f.status === 'SCHEDULED')
+                    ).length || 0;
+
+                  const disp = getAssetDisplay(meta.symbol, meta.name);
+                  return (
+                    <button
+                      key={meta.symbol}
+                      type="button"
+                      onClick={() => setSelectedSymbol(meta.symbol)}
+                      className={`shrink-0 min-w-[175px] text-left rounded-xl p-2.5 border transition ${
+                        active
+                          ? 'bg-slate-900 border-cyan-400 shadow-lg shadow-cyan-500/15'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <AssetLogo symbol={meta.symbol} size="sm" />
+                          <span className="font-bold text-xs text-white truncate">{meta.name}</span>
+                        </div>
+                        <span
+                          className={`text-[10px] font-mono font-bold shrink-0 ${
+                            up ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {up ? '+' : ''}
+                          {(q?.changePct ?? 0).toFixed(2)}%
+                        </span>
+                      </div>
+                      <div className="text-[10px] font-mono text-cyan-300/90 truncate mt-0.5 pl-6">
+                        {disp.displaySymbol}
+                      </div>
+                      <div className="flex items-center justify-between mt-1">
+                        <span className="font-mono text-xs font-bold text-cyan-200">
+                          {q ? (q.price < 2 ? `$${q.price.toFixed(4)}` : `$${q.price.toFixed(2)}`) : '—'}
+                        </span>
+                        <div className="flex gap-1">
+                          {heldSpot && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">
+                              SPOT
+                            </span>
+                          )}
+                          {openFutCount > 0 && (
+                            <span className="px-1.5 py-0.5 rounded bg-indigo-500/25 text-indigo-200 text-[9px] font-mono">
+                              FUT×{openFutCount}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-          </div>
 
-          {/* TAB 1: ARENA */}
-              {activeTab === 'arena' && (
-                <div className="space-y-6">
-                  {/* ACTIVE BATTLE VIEW */}
-                  {gameActive && selectedBoss ? (
-                    <div className="space-y-5">
-                      {/* Top HUD Card */}
-                      <div className="rounded-2xl bg-slate-900/90 border border-slate-700/80 p-5 shadow-2xl relative overflow-hidden">
-                        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                          {/* Boss Info */}
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                                BOSS : {selectedBoss.name} ({selectedBoss.year})
-                              </span>
-                              <span className="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-800 text-slate-300">
-                                Actif : {selectedBoss.assetName}
-                              </span>
-                            </div>
-                            <div className="flex items-baseline gap-3">
-                              <span className="text-3xl font-extrabold text-white tracking-tight">
-                                ${currentPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                              </span>
-                              <span
-                                className={`text-base font-bold flex items-center gap-0.5 ${
-                                  marketReturnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                }`}
-                              >
-                                {marketReturnPct >= 0 ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownRight className="w-4 h-4" />}
-                                {marketReturnPct >= 0 ? `+${marketReturnPct.toFixed(2)}%` : `${marketReturnPct.toFixed(2)}%`}
-                              </span>
-                              <span className="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-mono font-semibold">
-                                VIX : {currentVix.toFixed(1)}
-                              </span>
-                            </div>
-                          </div>
+            {/* Game Master Command Center (Only for Room's Meneur de Jeu) */}
+            {isGameMaster && (
+              <GameMasterPanel
+                room={room}
+                presets={presets}
+                busy={busyAction}
+                onMomentAction={handleGmMoment}
+                onLaunchFuture={handleGmLaunchFuture}
+                onPassSession={handleGmPassSession}
+              />
+            )}
 
-                          {/* Timer & Controls */}
-                          <div className="flex items-center gap-4">
-                            {/* Audio toggle */}
-                            <button
-                              onClick={() => setAudioEnabled(!audioEnabled)}
-                              className="p-2.5 rounded-xl bg-slate-800 border border-slate-700 text-slate-300 hover:text-white transition-colors"
-                              title={audioEnabled ? 'Couper les sons SFX' : 'Activer les sons SFX'}
-                            >
-                              {audioEnabled ? <Volume2 className="w-4 h-4 text-emerald-400" /> : <VolumeX className="w-4 h-4 text-slate-500" />}
-                            </button>
+            {/* Latest GM Event Alert Banner */}
+            {room.eventsLog[0] && (
+              <div
+                className={`rounded-xl border px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                  room.eventsLog[0].severity === 'CRITICAL'
+                    ? 'bg-rose-950/60 border-rose-500/40 text-rose-200'
+                    : room.eventsLog[0].severity === 'FUTURES'
+                    ? 'bg-indigo-950/60 border-indigo-500/40 text-indigo-200'
+                    : 'bg-slate-900/80 border-slate-700 text-slate-200'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Newspaper className="w-4 h-4 shrink-0 text-amber-300" />
+                  <strong className="font-bold">{room.eventsLog[0].title}</strong>
+                  <span className="text-slate-300">— {room.eventsLog[0].detail}</span>
+                </div>
+                <span className="font-mono text-[11px] opacity-80">
+                  {room.eventsLog[0].historicalDate} · {room.eventsLog[0].actor}
+                </span>
+              </div>
+            )}
 
-                            {/* Circular/Box Timer */}
-                            <div className="flex items-center gap-3 bg-slate-800/80 px-4 py-2.5 rounded-xl border border-slate-700/80">
-                              <div className="text-right">
-                                <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
-                                  Temps Écoulé
-                                </div>
-                                <div className="text-xl font-black font-mono text-white">
-                                  {Math.floor(gameTime / 60)
-                                    .toString()
-                                    .padStart(2, '0')}
-                                  :{(gameTime % 60).toString().padStart(2, '0')}{' '}
-                                  <span className="text-xs text-slate-500">/ 03:00</span>
-                                </div>
-                              </div>
-                              <div className="w-10 h-10 rounded-full border-2 border-rose-500/40 flex items-center justify-center font-bold text-xs text-rose-300 font-mono">
-                                {180 - gameTime}s
-                              </div>
-                            </div>
+            {/* Main Trading Cockpit Grid */}
+            <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+              {/* Chart & Bottom Tables */}
+              <div className="xl:col-span-8 space-y-4">
+                <HistoricalArenaChart
+                  series={chartSeries}
+                  loading={chartLoading}
+                  viewTimeframe={viewTimeframe}
+                  onTimeframeChange={(tf) => setViewTimeframe(tf)}
+                  openFutures={myParticipant?.futures || []}
+                  roomColor={currentQuote?.color || '#38bdf8'}
+                />
 
-                            {/* Emergency Abandon */}
-                            <button
-                              onClick={() => {
-                                if (window.confirm('Voulez-vous capituler et arrêter ce run ?')) {
-                                  finishRun(portfolio.equity, portfolio.maxDrawdownPct, false, gameTime);
-                                }
-                              }}
-                              className="px-3 py-2 text-xs font-semibold rounded-xl bg-red-950/60 text-red-300 border border-red-800/40 hover:bg-red-900/80 transition-colors"
-                            >
-                              Capituler
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Health Bar (Equity HP) */}
-                        <div className="mt-5 space-y-2">
-                          <div className="flex items-center justify-between text-xs">
-                            <span className="font-bold flex items-center gap-1.5 text-slate-300">
-                              <Shield className="w-3.5 h-3.5 text-rose-400" />
-                              CAPITAL RESIDUAL (HP) :{' '}
-                              <span className="text-white font-mono text-sm">
-                                ${portfolio.equity.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 0 })}
-                              </span>
-                            </span>
-                            <div className="flex items-center gap-3 font-mono">
-                              <span
-                                className={`font-semibold ${
-                                  portfolio.equity >= portfolio.initialEquity ? 'text-emerald-400' : 'text-rose-400'
-                                }`}
-                              >
-                                PnL Net :{' '}
-                                {portfolio.equity >= portfolio.initialEquity
-                                  ? `+$${(portfolio.equity - portfolio.initialEquity).toFixed(0)}`
-                                  : `-$${Math.abs(portfolio.equity - portfolio.initialEquity).toFixed(0)}`}
-                              </span>
-                              <span className="text-slate-400">
-                                Max DD :{' '}
-                                <span className="text-rose-400 font-bold">-{portfolio.maxDrawdownPct.toFixed(1)}%</span>
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Dynamic Color Progress Bar */}
-                          <div className="h-4 w-full bg-slate-800/90 rounded-full overflow-hidden p-0.5 border border-slate-700/80 relative">
-                            <motion.div
-                              className={`h-full rounded-full transition-all duration-300 ${
-                                healthPct > 60
-                                  ? 'bg-gradient-to-r from-emerald-500 to-teal-400 shadow-lg shadow-emerald-500/30'
-                                  : healthPct > 30
-                                  ? 'bg-gradient-to-r from-amber-500 to-yellow-400 shadow-lg shadow-amber-500/30'
-                                  : 'bg-gradient-to-r from-red-600 via-rose-500 to-red-600 animate-pulse shadow-lg shadow-red-500/50'
-                              }`}
-                              style={{ width: `${healthPct}%` }}
-                            />
-                            {healthPct <= 25 && (
-                              <div className="absolute inset-0 flex items-center justify-center text-[10px] font-black uppercase tracking-widest text-white drop-shadow">
-                                ⚠️ MARGE CRITIQUE - RISQUE DE LIQUIDATION TOTALE ⚠️
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Live Breaking News Flash */}
-                      {portfolio.activeNews && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -8 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          className="rounded-xl bg-gradient-to-r from-red-950/80 via-slate-900 to-red-950/80 border border-red-500/50 p-4 shadow-xl flex items-start gap-3.5"
+                {/* Bottom Drawer: Positions, Events, Trades */}
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/90 overflow-hidden shadow-xl">
+                  <div className="flex border-b border-slate-800 bg-slate-900/60 px-3 pt-2 gap-1">
+                    {[
+                      {
+                        id: 'positions',
+                        label: `Positions & Contrats Futures (${(myParticipant?.positions.length || 0) + (myParticipant?.futures.filter((f) => f.status === 'OPEN' || f.status === 'SCHEDULED').length || 0)})`,
+                        icon: BarChart3,
+                      },
+                      { id: 'events', label: `Flux Meneur de Jeu (${room.eventsLog.length})`, icon: Newspaper },
+                      { id: 'trades', label: `Historique Ordres (${myParticipant?.trades.length || 0})`, icon: ListChecks },
+                    ].map((t) => {
+                      const Icon = t.icon;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => setBottomTab(t.id as typeof bottomTab)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold border-b-2 transition ${
+                            bottomTab === t.id
+                              ? 'border-cyan-400 text-cyan-300'
+                              : 'border-transparent text-slate-400 hover:text-white'
+                          }`}
                         >
-                          <div className="p-2 rounded-lg bg-red-600/30 text-red-300 border border-red-500/40 shrink-0 mt-0.5 animate-pulse">
-                            <Radio className="w-4 h-4" />
-                          </div>
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[10px] font-black tracking-wider uppercase px-2 py-0.5 rounded bg-red-600 text-white">
-                                {portfolio.activeNews.source}
-                              </span>
-                              <span className="text-xs font-semibold text-red-300">
-                                T+{portfolio.activeNews.timeSec}s
-                              </span>
-                            </div>
-                            <p className="text-sm font-bold text-white tracking-wide">
-                              {portfolio.activeNews.headline}
-                            </p>
-                            <p className="text-xs text-amber-300/90 flex items-center gap-1.5 font-medium">
-                              <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                              {portfolio.activeNews.hint}
-                            </p>
-                          </div>
-                        </motion.div>
-                      )}
+                          <Icon className="w-3.5 h-3.5" />
+                          {t.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-                      {/* Real-time Interactive Tactical Chart */}
-                      <div className="rounded-2xl bg-slate-900/90 border border-slate-700/80 p-5 shadow-2xl">
-                        <div className="flex items-center justify-between mb-4">
-                          <div className="space-y-0.5">
-                            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                              <Zap className="w-4 h-4 text-rose-400" />
-                              Trajectoire du Choc Macro & Courbe de Survie
-                            </h3>
-                            <p className="text-xs text-slate-400">
-                              En rouge : l'effondrement du marché de crise. En bleu/vert : l'évolution de votre capital après couverture.
-                            </p>
+                  <div className="p-4 max-h-[300px] overflow-y-auto space-y-3 text-xs">
+                    {bottomTab === 'positions' && (
+                      <>
+                        {myParticipant?.positions.length === 0 &&
+                        myParticipant?.futures.filter((f) => f.status === 'OPEN' || f.status === 'SCHEDULED').length ===
+                          0 ? (
+                          <div className="text-center py-6 text-slate-500">
+                            Aucune position ouverte sur votre compte. Utilisez le carnet Spot / Futures à droite.
                           </div>
-                          <div className="flex items-center gap-4 text-xs font-semibold">
-                            <div className="flex items-center gap-1.5">
-                              <span className="w-2.5 h-2.5 rounded-full bg-rose-500" />
-                              <span className="text-slate-300">{selectedBoss.assetName}</span>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400" />
-                              <span className="text-slate-300">Votre Capital ($)</span>
-                            </div>
+                        ) : (
+                          <div className="space-y-3">
+                            {(myParticipant?.positions || []).map((pos) => (
+                              <div
+                                key={pos.symbol}
+                                className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-900/70 border border-slate-800"
+                              >
+                                <div>
+                                  <div className="flex items-center gap-2">
+                                    <span className="font-mono font-bold text-white">{pos.symbol}</span>
+                                    <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-mono">
+                                      SPOT · {pos.quantity.toFixed(3)} unités
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] font-mono text-slate-400 mt-1">
+                                    PRU {fmtUsd(pos.avgEntryPrice)} → Marché {fmtUsd(pos.marketPrice)} (Val:{' '}
+                                    {fmtUsd(pos.marketValue)})
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-3">
+                                  <span
+                                    className={`font-mono font-bold ${
+                                      pos.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                    }`}
+                                  >
+                                    {pos.unrealizedPnl >= 0 ? '+' : ''}
+                                    {fmtUsd(pos.unrealizedPnl)} ({pos.returnPct.toFixed(2)}%)
+                                  </span>
+                                  <button
+                                    type="button"
+                                    disabled={busyAction || tradingBlocked}
+                                    onClick={() =>
+                                      runAction(() =>
+                                        submitArenaSpotOrder(room.roomCode, { symbol: pos.symbol, side: 'CLOSE' })
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 border border-rose-500/40 text-rose-200 font-semibold disabled:opacity-40"
+                                  >
+                                    Clôturer
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+
+                            {(myParticipant?.futures || []).map((fc) => (
+                              <div
+                                key={fc.id}
+                                className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-indigo-950/35 border border-indigo-500/30"
+                              >
+                                <div>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-mono font-bold text-white">{fc.symbol}</span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                                        fc.contractType.includes('SHORT') || fc.contractType.includes('SELL')
+                                          ? 'bg-rose-500/20 text-rose-300'
+                                          : 'bg-emerald-500/20 text-emerald-300'
+                                      }`}
+                                    >
+                                      {fc.contractType} · {fc.leverage}x
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded bg-slate-800 text-amber-300 text-[10px] font-mono">
+                                      {fc.status}
+                                    </span>
+                                    {fc.launchedByGm && (
+                                      <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 text-[10px] font-mono">
+                                        LANCÉ PAR GM
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-slate-400 mt-1">
+                                    Marge {fmtUsd(fc.margin)} · Notionnel {fmtUsd(fc.notional)} ·{' '}
+                                    {fc.status === 'SCHEDULED'
+                                      ? `Exécution pas #${fc.executeAtStep} (dans ${Math.max(0, fc.executeAtStep - room.currentStep)})`
+                                      : `Échéance pas #${fc.expiryStep}`}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-3">
+                                  {fc.status === 'OPEN' ? (
+                                    <span
+                                      className={`font-mono font-bold ${
+                                        fc.unrealizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                      }`}
+                                    >
+                                      {fc.unrealizedPnl >= 0 ? '+' : ''}
+                                      {fmtUsd(fc.unrealizedPnl)}
+                                    </span>
+                                  ) : fc.status === 'SETTLED' || fc.status === 'LIQUIDATED' ? (
+                                    <span
+                                      className={`font-mono font-bold ${
+                                        fc.realizedPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                      }`}
+                                    >
+                                      Réalisé: {fc.realizedPnl >= 0 ? '+' : ''}
+                                      {fmtUsd(fc.realizedPnl)}
+                                    </span>
+                                  ) : null}
+
+                                  {(fc.status === 'OPEN' || fc.status === 'SCHEDULED') && (
+                                    <button
+                                      type="button"
+                                      disabled={busyAction || tradingBlocked}
+                                      onClick={() =>
+                                        runAction(() =>
+                                          submitArenaFutureOrder(room.roomCode, {
+                                            side: 'CLOSE',
+                                            closeContractId: fc.id,
+                                          })
+                                        )
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/40 text-indigo-200 font-semibold disabled:opacity-40"
+                                    >
+                                      {fc.status === 'SCHEDULED' ? 'Annuler' : 'Dénouer'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
                           </div>
+                        )}
+                      </>
+                    )}
+
+                    {bottomTab === 'events' && (
+                      <div className="space-y-2">
+                        {room.eventsLog.map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 flex justify-between gap-2"
+                          >
+                            <div>
+                              <span className="font-mono text-[10px] text-cyan-400 mr-2">
+                                [{ev.historicalDate}]
+                              </span>
+                              <strong className="text-white">{ev.title}</strong>
+                              <p className="text-slate-400 text-[11px] mt-0.5">{ev.detail}</p>
+                            </div>
+                            <span className="text-[10px] font-mono text-amber-300 shrink-0">{ev.actor}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {bottomTab === 'trades' && (
+                      <div className="space-y-1.5">
+                        {(myParticipant?.trades || []).length === 0 ? (
+                          <div className="text-center py-6 text-slate-500">Aucun ordre exécuté pour le moment.</div>
+                        ) : (
+                          myParticipant?.trades.map((tr) => (
+                            <div
+                              key={tr.id}
+                              className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between gap-2 font-mono text-[11px]"
+                            >
+                              <div>
+                                <span className="text-slate-400 mr-2">{tr.historicalDate}</span>
+                                <span className="font-bold text-white mr-2">{tr.side}</span>
+                                <span className="text-cyan-300">{tr.symbol}</span>
+                                <span className="text-slate-400 ml-2">
+                                  @ {fmtUsd(tr.price)} ({fmtUsd(tr.notional)})
+                                </span>
+                              </div>
+                              <span
+                                className={
+                                  tr.realizedPnl > 0
+                                    ? 'text-emerald-400 font-bold'
+                                    : tr.realizedPnl < 0
+                                    ? 'text-rose-400 font-bold'
+                                    : 'text-slate-400'
+                                }
+                              >
+                                {tr.realizedPnl !== 0 ? `${tr.realizedPnl > 0 ? '+' : ''}${fmtUsd(tr.realizedPnl)}` : tr.note}
+                              </span>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: Account KPIs, GM Futures Signals, Order Ticket & Live Leaderboard */}
+              <div className="xl:col-span-4 space-y-4">
+                {/* Account Summary Card */}
+                {myParticipant && (
+                  <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4 space-y-3 shadow-xl">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-[11px] uppercase tracking-wider text-slate-400">
+                          Équité Totale Portefeuille
+                        </span>
+                        <div className="text-2xl font-mono font-black text-white">
+                          {fmtUsd(myParticipant.equity)}
                         </div>
+                      </div>
+                      <span className="px-3 py-1 rounded-xl bg-amber-500/15 border border-amber-500/40 font-mono font-black text-amber-300 text-sm">
+                        Rang {myParticipant.rankGrade} · {myParticipant.score} pts
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-xs font-mono pt-2 border-t border-slate-900">
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">Liquidités</span>
+                        <span className="text-slate-200 font-bold">{fmtUsd(myParticipant.cashBalance)}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">Rendement</span>
+                        <span
+                          className={`font-bold ${
+                            myParticipant.returnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {myParticipant.returnPct >= 0 ? '+' : ''}
+                          {myParticipant.returnPct.toFixed(2)}%
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 block text-[10px]">Drawdown</span>
+                        <span className="text-rose-400 font-bold">
+                          {myParticipant.maxDrawdownPct.toFixed(2)}%
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
 
-                        {/* Chart Render Canvas */}
-                        <div className="h-56 w-full bg-slate-950/80 rounded-xl border border-slate-800 p-2 relative flex items-end">
-                          <svg className="w-full h-full overflow-visible" viewBox="0 0 1000 200" preserveAspectRatio="none">
-                            {/* Grid Lines */}
-                            <line x1="0" y1="50" x2="1000" y2="50" stroke="#334155" strokeDasharray="3,3" strokeWidth="0.5" />
-                            <line x1="0" y1="100" x2="1000" y2="100" stroke="#334155" strokeDasharray="3,3" strokeWidth="0.5" />
-                            <line x1="0" y1="150" x2="1000" y2="150" stroke="#334155" strokeDasharray="3,3" strokeWidth="0.5" />
-
-                            {/* Market Drop Path */}
-                            {selectedBoss.priceTrajectory && selectedBoss.priceTrajectory.length > 1 && (
-                              <polyline
-                                fill="none"
-                                stroke="#f43f5e"
-                                strokeWidth="2.5"
-                                strokeOpacity="0.8"
-                                points={selectedBoss.priceTrajectory
-                                  .slice(0, gameTime + 1)
-                                  .map((pt, idx) => {
-                                    const x = (idx / 180) * 1000;
-                                    const dropRatio = Math.max(0, -pt.marketReturnPct / 60);
-                                    const y = 30 + dropRatio * 150;
-                                    return `${x},${y}`;
-                                  })
-                                  .join(' ')}
-                              />
-                            )}
-
-                            {/* User Equity Path */}
-                            {portfolio.equityHistory.length > 1 && (
-                              <polyline
-                                fill="none"
-                                stroke="#10b981"
-                                strokeWidth="3"
-                                points={portfolio.equityHistory
-                                  .map((eq, idx) => {
-                                    const x = (idx / 180) * 1000;
-                                    const eqRatio = (eq - 50000) / 100000; // 50k to 150k
-                                    const y = 180 - Math.max(10, Math.min(180, eqRatio * 140 + 40));
-                                    return `${x},${y}`;
-                                  })
-                                  .join(' ')}
-                              />
-                            )}
-                          </svg>
-
-                          {/* Live Position Badge on Bottom Right */}
-                          <div className="absolute top-3 left-3 bg-slate-900/90 border border-slate-700/80 px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 backdrop-blur-md">
-                            <span className="text-slate-400">Posture Actuelle :</span>
-                            <span className="font-bold text-white">
-                              {portfolio.stance === 'NEUTRAL' && 'Exposition Marché 90%'}
-                              {portfolio.stance === 'HEDGE_GOLD' && '🛡️ Hedge Or (45% GLD)'}
-                              {portfolio.stance === 'SHORT' && '📉 Panic Short (Bêta Vendeur)'}
-                              {portfolio.stance === 'CASH' && '💵 Refuge 100% Cash'}
-                              {portfolio.stance === 'BUY_THE_DIP' && '🚀 Rebond Levier x1.8'}
-                            </span>
+                {/* Active GM Futures Calls (1-Click Join) */}
+                {room.futuresCalls.filter((c) => c.status === 'ACTIVE').length > 0 && (
+                  <div className="rounded-2xl border border-indigo-500/40 bg-indigo-950/30 p-3.5 space-y-2.5">
+                    <div className="text-xs font-bold text-indigo-200 flex items-center gap-1.5">
+                      <Rocket className="w-4 h-4 text-indigo-400" />
+                      Appels Achat Futur du Meneur de Jeu
+                    </div>
+                    {room.futuresCalls
+                      .filter((c) => c.status === 'ACTIVE')
+                      .slice(0, 3)
+                      .map((call) => (
+                        <div
+                          key={call.id}
+                          className="rounded-xl bg-slate-950/80 border border-indigo-500/30 p-2.5 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div>
+                            <div className="font-mono font-bold text-white">
+                              {call.direction} {call.symbol} · {call.leverage}x
+                            </div>
+                            <div className="text-[11px] text-slate-400">{call.note}</div>
                           </div>
+                          <button
+                            type="button"
+                            disabled={busyAction || tradingBlocked || !room.futuresEnabled}
+                            onClick={() =>
+                              runAction(
+                                () =>
+                                  submitArenaFutureOrder(room.roomCode, {
+                                    symbol: call.symbol,
+                                    side: call.direction === 'SHORT' ? 'SHORT_FUTURE' : 'LONG_FUTURE',
+                                    leverage: call.leverage,
+                                    marginAmount: Math.max(
+                                      500,
+                                      ((myParticipant?.cashBalance || 10000) * call.suggestedAllocationPct) / 100
+                                    ),
+                                    expirySteps: Math.max(3, (call.expiryStep || room.currentStep + 10) - room.currentStep),
+                                    scheduledDelaySteps: Math.max(0, (call.executeAtStep || room.currentStep) - room.currentStep),
+                                    directiveId: call.id,
+                                  }),
+                                `Contrat Future ${call.symbol} activé !`
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-slate-950 font-bold text-[11px] shrink-0 disabled:opacity-40"
+                          >
+                            Souscrire
+                          </button>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                {/* Order Ticket: Spot & Futures */}
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4 space-y-3 shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono font-bold text-sm text-white">
+                      Passage d&apos;Ordre · {selectedSymbol}
+                    </span>
+                    {room.ordersFrozen && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-mono">
+                        <Lock className="w-3 h-3" /> GELÉ PAR GM
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-2 bg-slate-900 rounded-xl p-1 text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setOrderTab('spot')}
+                      className={`py-1.5 rounded-lg transition ${
+                        orderTab === 'spot' ? 'bg-cyan-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Spot Direct
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOrderTab('futures')}
+                      className={`py-1.5 rounded-lg transition ${
+                        orderTab === 'futures' ? 'bg-indigo-500 text-white' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Futures & Programmés
+                    </button>
+                  </div>
+
+                  {orderTab === 'spot' ? (
+                    <div className="space-y-3 text-xs">
+                      <div>
+                        <div className="flex justify-between text-slate-400 mb-1">
+                          <span>Montant USD</span>
+                          <span>Disp: {fmtUsd(myParticipant?.cashBalance)}</span>
+                        </div>
+                        <input
+                          type="number"
+                          min={100}
+                          step={500}
+                          value={spotUsd}
+                          onChange={(e) => setSpotUsd(Number(e.target.value))}
+                          className="w-full bg-slate-900 border border-slate-700 rounded-xl px-3 py-2 text-white font-mono"
+                        />
+                        <div className="grid grid-cols-4 gap-1.5 mt-1.5">
+                          {[0.1, 0.25, 0.5, 0.95].map((pct) => (
+                            <button
+                              key={pct}
+                              type="button"
+                              onClick={() =>
+                                setSpotUsd(Math.max(500, Math.round((myParticipant?.cashBalance || 10000) * pct)))
+                              }
+                              className="py-1 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300 hover:border-cyan-500/50"
+                            >
+                              {pct === 0.95 ? 'MAX' : `${pct * 100}%`}
+                            </button>
+                          ))}
                         </div>
                       </div>
 
-                      {/* Tactical Emergency Action Console */}
-                      <div className="rounded-2xl bg-slate-900/90 border border-slate-700/80 p-5 shadow-2xl">
-                        <div className="mb-4">
-                          <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                            <ShieldAlert className="w-4 h-4 text-amber-400" />
-                            Console Tactique d'Intervention d'Urgence
-                          </h3>
-                          <p className="text-xs text-slate-400">
-                            Activez vos ordres de défense institutionnelle pour contrer la chute ou exploiter le creux.
-                          </p>
-                        </div>
-
-                        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-                          {/* 1. Hedge Gold */}
-                          <button
-                            onClick={() => handleSetStance('HEDGE_GOLD')}
-                            className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
-                              portfolio.stance === 'HEDGE_GOLD'
-                                ? 'bg-amber-500/20 border-amber-500 text-white shadow-lg shadow-amber-500/20'
-                                : 'bg-slate-800/80 border-slate-700 hover:border-amber-500/50 text-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-lg">🛡️</span>
-                              {portfolio.stance === 'HEDGE_GOLD' && (
-                                <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-white">Hedge Or & Safe-Havens</div>
-                              <div className="text-[11px] text-slate-400 mt-0.5">Alloue 45% sur GLD & Bons du Trésor</div>
-                            </div>
-                          </button>
-
-                          {/* 2. Panic Short */}
-                          <button
-                            onClick={() => handleSetStance('SHORT')}
-                            className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
-                              portfolio.stance === 'SHORT'
-                                ? 'bg-rose-500/20 border-rose-500 text-white shadow-lg shadow-rose-500/20'
-                                : 'bg-slate-800/80 border-slate-700 hover:border-rose-500/50 text-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-lg">📉</span>
-                              {portfolio.stance === 'SHORT' && (
-                                <span className="w-2 h-2 rounded-full bg-rose-400 animate-ping" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-white">Panic Short (Vente)</div>
-                              <div className="text-[11px] text-slate-400 mt-0.5">Capture le cash sur les cascades baissières</div>
-                            </div>
-                          </button>
-
-                          {/* 3. Flight to Cash */}
-                          <button
-                            onClick={() => handleSetStance('CASH')}
-                            className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
-                              portfolio.stance === 'CASH'
-                                ? 'bg-emerald-500/20 border-emerald-500 text-white shadow-lg shadow-emerald-500/20'
-                                : 'bg-slate-800/80 border-slate-700 hover:border-emerald-500/50 text-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-lg">💵</span>
-                              {portfolio.stance === 'CASH' && (
-                                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-white">Flight to Cash (100%)</div>
-                              <div className="text-[11px] text-slate-400 mt-0.5">Fige le capital, zéro risque supplémentaire</div>
-                            </div>
-                          </button>
-
-                          {/* 4. Buy The Dip */}
-                          <button
-                            onClick={() => handleSetStance('BUY_THE_DIP')}
-                            className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
-                              portfolio.stance === 'BUY_THE_DIP'
-                                ? 'bg-indigo-500/20 border-indigo-500 text-white shadow-lg shadow-indigo-500/20'
-                                : 'bg-slate-800/80 border-slate-700 hover:border-indigo-500/50 text-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-lg">🚀</span>
-                              {portfolio.stance === 'BUY_THE_DIP' && (
-                                <span className="w-2 h-2 rounded-full bg-indigo-400 animate-ping" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-white">Buy The Dip (Levier x1.8)</div>
-                              <div className="text-[11px] text-slate-400 mt-0.5">Pari contrariant au creux pour le rang SSS</div>
-                            </div>
-                          </button>
-
-                          {/* 5. Neutral Balance */}
-                          <button
-                            onClick={() => handleSetStance('NEUTRAL')}
-                            className={`p-3.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
-                              portfolio.stance === 'NEUTRAL'
-                                ? 'bg-sky-500/20 border-sky-500 text-white shadow-lg shadow-sky-500/20'
-                                : 'bg-slate-800/80 border-slate-700 hover:border-sky-500/50 text-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-2">
-                              <span className="text-lg">🔄</span>
-                              {portfolio.stance === 'NEUTRAL' && (
-                                <span className="w-2 h-2 rounded-full bg-sky-400 animate-ping" />
-                              )}
-                            </div>
-                            <div>
-                              <div className="text-xs font-bold text-white">Exposition Normale</div>
-                              <div className="text-[11px] text-slate-400 mt-0.5">Rétablit un portefeuille 90/10 actions</div>
-                            </div>
-                          </button>
-                        </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction || tradingBlocked}
+                          onClick={() =>
+                            runAction(
+                              () =>
+                                submitArenaSpotOrder(room.roomCode, {
+                                  symbol: selectedSymbol,
+                                  side: 'BUY',
+                                  notionalUsd: spotUsd,
+                                }),
+                              `Achat Spot ${selectedSymbol} exécuté.`
+                            )
+                          }
+                          className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition disabled:opacity-40"
+                        >
+                          <TrendingUp className="w-4 h-4" /> Acheter
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyAction || tradingBlocked || !mySpotPos}
+                          onClick={() =>
+                            runAction(
+                              () =>
+                                submitArenaSpotOrder(room.roomCode, {
+                                  symbol: selectedSymbol,
+                                  side: 'SELL',
+                                  notionalUsd: spotUsd,
+                                }),
+                              `Vente Spot ${selectedSymbol} exécutée.`
+                            )
+                          }
+                          className="inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-bold transition disabled:opacity-40"
+                        >
+                          <TrendingDown className="w-4 h-4" /> Vendre
+                        </button>
                       </div>
                     </div>
                   ) : (
-                    /* LOBBY / BOSS SELECTION VIEW */
-                    <div className="space-y-6">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-                            <Flame className="w-5 h-5 text-rose-400" />
-                            Sélectionnez votre Boss de Crise Macroéconomique
-                          </h2>
-                          <p className="text-xs text-slate-400">
-                            Chaque Boss possède sa propre dynamique de volatilité, ses breaking news et ses pièges institutionnels.
-                          </p>
-                        </div>
-                      </div>
-
-                      {/* Boss Cards Grid */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                        {bosses.map((boss) => {
-                          const isSelected = selectedBoss?.id === boss.id;
-                          return (
-                            <div
-                              key={boss.id}
-                              onClick={() => setSelectedBoss(boss)}
-                              className={`cursor-pointer rounded-2xl border p-5 transition-all relative overflow-hidden group ${
-                                isSelected
-                                  ? 'bg-slate-800/90 border-rose-500 shadow-xl shadow-rose-500/20 scale-[1.02]'
-                                  : 'bg-slate-900/70 border-slate-800 hover:border-slate-700 hover:bg-slate-800/50'
-                              }`}
-                            >
-                              <div className="flex items-start justify-between mb-3">
-                                <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                                  {boss.year}
-                                </span>
-                                <span
-                                  className={`text-[10px] font-black uppercase px-2 py-0.5 rounded ${
-                                    boss.difficulty === 'LÉGENDAIRE'
-                                      ? 'bg-red-500/20 text-red-300 border border-red-500/40'
-                                      : boss.difficulty === 'EXTRÊME'
-                                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                      : boss.difficulty === 'HARDCORE'
-                                      ? 'bg-purple-500/20 text-purple-300 border border-purple-500/40'
-                                      : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                                  }`}
-                                >
-                                  {boss.difficulty}
-                                </span>
-                              </div>
-
-                              <h3 className="text-base font-bold text-white mb-1 group-hover:text-rose-300 transition-colors">
-                                {boss.name}
-                              </h3>
-                              <p className="text-xs text-slate-400 line-clamp-2 mb-4">
-                                {boss.subtitle}
-                              </p>
-
-                              {/* Key Stats */}
-                              <div className="grid grid-cols-2 gap-2 pt-3 border-t border-slate-800 text-xs">
-                                <div>
-                                  <div className="text-[10px] text-slate-500 uppercase font-semibold">Max Chute</div>
-                                  <div className="font-bold text-rose-400 font-mono">
-                                    -{boss.historicalMaxDrawdown}%
-                                  </div>
-                                </div>
-                                <div>
-                                  <div className="text-[10px] text-slate-500 uppercase font-semibold">Pic VIX</div>
-                                  <div className="font-bold text-amber-400 font-mono">
-                                    {boss.vixSpike} pts
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-
-                      {/* Selected Boss Detailed Dossier & Launch Button */}
-                      {selectedBoss && (
-                        <div className="rounded-2xl bg-slate-900/90 border border-slate-700/80 p-6 shadow-2xl relative overflow-hidden">
-                          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                            <div className="lg:col-span-2 space-y-4">
-                              <div className="space-y-1">
-                                <div className="flex items-center gap-2">
-                                  <span className="px-2.5 py-0.5 rounded text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30">
-                                    DOSSIER DE MISSION : {selectedBoss.difficulty}
-                                  </span>
-                                  <span className="text-xs text-slate-400 font-mono">
-                                    Durée de l'Épreuve : 180 secondes (3 min)
-                                  </span>
-                                </div>
-                                <h3 className="text-xl font-black text-white">
-                                  {selectedBoss.name} ({selectedBoss.year})
-                                </h3>
-                                <p className="text-sm text-slate-300 leading-relaxed">
-                                  {selectedBoss.lore}
-                                </p>
-                              </div>
-
-                              <div className="rounded-xl bg-slate-800/60 p-4 border border-slate-700/60 space-y-2">
-                                <h4 className="text-xs font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1.5">
-                                  <Info className="w-3.5 h-3.5" />
-                                  Mécaniques du Choc & Vulnérabilités Institutionnelles
-                                </h4>
-                                <p className="text-xs text-slate-300">
-                                  {selectedBoss.mechanicsDescription}
-                                </p>
-                              </div>
-
-                              {/* Timeline Preview */}
-                              <div>
-                                <h4 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">
-                                  Alertes Chronométrées Antérieures
-                                </h4>
-                                <div className="space-y-2">
-                                  {selectedBoss.events.map((evt, idx) => (
-                                    <div
-                                      key={idx}
-                                      className="flex items-center gap-3 text-xs bg-slate-950/60 p-2.5 rounded-lg border border-slate-800"
-                                    >
-                                      <span className="font-mono font-bold text-rose-400 shrink-0">
-                                        T+{evt.timeSec}s
-                                      </span>
-                                      <span className="text-slate-300 truncate font-medium">
-                                        {evt.headline}
-                                      </span>
-                                    </div>
-                                  ))}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Launch Side Column */}
-                            <div className="rounded-xl bg-gradient-to-b from-slate-800/80 to-slate-900 border border-slate-700/80 p-5 flex flex-col justify-between space-y-4">
-                              <div className="space-y-3">
-                                <h4 className="text-xs font-bold text-white uppercase tracking-wider">
-                                  Paramètres d'Engagement
-                                </h4>
-                                <div className="space-y-2 text-xs">
-                                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
-                                    <span>Capital Initial (HP) :</span>
-                                    <span className="font-mono font-bold text-white">$100 000</span>
-                                  </div>
-                                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
-                                    <span>Seuil de Liquidation :</span>
-                                    <span className="font-mono font-bold text-rose-400">&lt; $8 000</span>
-                                  </div>
-                                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
-                                    <span>Vitesse d'Écoulement :</span>
-                                    <span className="font-mono font-bold text-sky-400">1s = 1h Marché</span>
-                                  </div>
-                                  <div className="flex justify-between py-1 border-b border-slate-800 text-slate-300">
-                                    <span>Score Maximal Visé :</span>
-                                    <span className="font-mono font-bold text-amber-400">5 000 pts</span>
-                                  </div>
-                                </div>
-                              </div>
-
-                              <button
-                                onClick={() => handleStartRun(selectedBoss)}
-                                className="w-full py-4 rounded-xl bg-gradient-to-r from-rose-600 via-red-600 to-rose-700 hover:from-rose-500 hover:to-red-500 text-white font-black text-sm tracking-wide shadow-xl shadow-rose-600/30 flex items-center justify-center gap-2 transition-all transform hover:scale-[1.02] active:scale-[0.98]"
-                              >
-                                <Play className="w-4 h-4 fill-white" />
-                                LANCER LE COMBAT DE SURVIE
-                              </button>
-                            </div>
-                          </div>
+                    <div className="space-y-3 text-xs">
+                      {!room.futuresEnabled && (
+                        <div className="p-2 rounded-lg bg-amber-500/15 border border-amber-500/40 text-amber-200 text-[11px]">
+                          Le Meneur de Jeu doit activer les Futures pour soumettre un nouveau contrat.
                         </div>
                       )}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFutDirection('LONG')}
+                          className={`py-2 rounded-xl font-bold border ${
+                            futDirection === 'LONG'
+                              ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                              : 'bg-slate-900 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          LONG FUTURE
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFutDirection('SHORT')}
+                          className={`py-2 rounded-xl font-bold border ${
+                            futDirection === 'SHORT'
+                              ? 'bg-rose-500 text-white border-rose-400'
+                              : 'bg-slate-900 border-slate-800 text-slate-400'
+                          }`}
+                        >
+                          SHORT FUTURE
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">Marge ($)</label>
+                          <input
+                            type="number"
+                            min={200}
+                            step={500}
+                            value={futMargin}
+                            onChange={(e) => setFutMargin(Number(e.target.value))}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-white font-mono"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">
+                            Levier ({futLeverage}x)
+                          </label>
+                          <input
+                            type="range"
+                            min={1}
+                            max={room.maxLeverage}
+                            value={futLeverage}
+                            onChange={(e) => setFutLeverage(Number(e.target.value))}
+                            className="w-full accent-indigo-400 mt-2"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">Déclenchement</label>
+                          <select
+                            value={futDelay}
+                            onChange={(e) => setFutDelay(Number(e.target.value))}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-1.5 text-white font-mono"
+                          >
+                            <option value={0}>Immédiat</option>
+                            <option value={2}>Programmé T+2</option>
+                            <option value={5}>Programmé T+5</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] text-slate-400 mb-1">Échéance</label>
+                          <select
+                            value={futExpiry}
+                            onChange={(e) => setFutExpiry(Number(e.target.value))}
+                            className="w-full bg-slate-900 border border-slate-700 rounded-xl px-2 py-1.5 text-white font-mono"
+                          >
+                            <option value={5}>+5 bougies</option>
+                            <option value={10}>+10 bougies</option>
+                            <option value={20}>+20 bougies</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busyAction || tradingBlocked || !room.futuresEnabled}
+                        onClick={() =>
+                          runAction(
+                            () =>
+                              submitArenaFutureOrder(room.roomCode, {
+                                symbol: selectedSymbol,
+                                side:
+                                  futDelay > 0
+                                    ? futDirection === 'SHORT'
+                                      ? 'SCHEDULED_SELL'
+                                      : 'SCHEDULED_BUY'
+                                    : futDirection === 'SHORT'
+                                    ? 'SHORT_FUTURE'
+                                    : 'LONG_FUTURE',
+                                leverage: futLeverage,
+                                marginAmount: futMargin,
+                                scheduledDelaySteps: futDelay,
+                                expirySteps: futExpiry,
+                              }),
+                            futDelay > 0
+                              ? `Achat Futur Programmé (T+${futDelay}) enregistré.`
+                              : `Contrat Future ${futDirection} ${selectedSymbol} (${futLeverage}x) ouvert.`
+                          )
+                        }
+                        className="w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-500 to-cyan-500 hover:from-indigo-400 hover:to-cyan-400 text-slate-950 font-bold transition disabled:opacity-40"
+                      >
+                        {futDelay > 0 ? `Programmer Achat Futur (T+${futDelay})` : `Ouvrir Contrat Future (${futLeverage}x)`}
+                      </button>
                     </div>
                   )}
                 </div>
-              )}
 
-              {/* TAB 2: GLOBAL LEADERBOARD */}
-              {activeTab === 'leaderboard' && (
-                <div className="space-y-6">
-                  {/* Top 3 Podium */}
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    {leaderboard.slice(0, 3).map((entry, idx) => (
+                {/* Live Room Participants Leaderboard */}
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/90 p-4 space-y-3 shadow-xl">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                      Classement Direct de la Salle ({room.participants.length})
+                    </h3>
+                  </div>
+                  <div className="space-y-2">
+                    {room.participants.map((p, idx) => (
                       <div
-                        key={entry.runId || idx}
-                        className={`rounded-2xl p-5 border relative overflow-hidden ${
-                          idx === 0
-                            ? 'bg-gradient-to-b from-amber-950/40 to-slate-900 border-amber-500/50 shadow-2xl shadow-amber-500/10'
-                            : idx === 1
-                            ? 'bg-gradient-to-b from-slate-800/80 to-slate-900 border-slate-500/40 shadow-xl'
-                            : 'bg-gradient-to-b from-amber-950/20 to-slate-900 border-amber-700/40 shadow-xl'
+                        key={p.participantKey}
+                        className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 text-xs ${
+                          p.userId === user?.id && !p.isAiBot
+                            ? 'bg-cyan-950/35 border-cyan-500/40'
+                            : 'bg-slate-900/60 border-slate-800'
                         }`}
                       >
-                        <div className="flex items-center justify-between mb-3">
-                          <span
-                            className={`w-8 h-8 rounded-full flex items-center justify-center font-black text-sm ${
-                              idx === 0
-                                ? 'bg-amber-500 text-slate-950 shadow-lg shadow-amber-500/40'
-                                : idx === 1
-                                ? 'bg-slate-300 text-slate-950'
-                                : 'bg-amber-700 text-white'
-                            }`}
-                          >
-                            #{entry.rank}
-                          </span>
-                          <span className="px-2 py-0.5 rounded text-xs font-black bg-rose-500/20 text-rose-300 border border-rose-500/40">
-                            {entry.rankGrade}
-                          </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-mono font-bold text-amber-300">#{idx + 1}</span>
+                            {p.isGameMaster && <Crown className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                            {p.isAiBot && <Bot className="w-3.5 h-3.5 text-indigo-400 shrink-0" />}
+                            <span className="font-semibold text-white truncate">{p.displayName}</span>
+                          </div>
+                          <div className="text-[11px] font-mono text-slate-400 mt-0.5">
+                            {fmtUsd(p.equity)} · DD {p.maxDrawdownPct.toFixed(1)}%
+                          </div>
                         </div>
 
-                        <div className="space-y-1 mb-3">
-                          <h4 className="text-base font-bold text-white truncate">
-                            {entry.traderName}
-                          </h4>
-                          <p className="text-xs text-slate-400 truncate">
-                            {entry.bossName}
-                          </p>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-2 text-xs pt-3 border-t border-slate-800">
-                          <div>
-                            <div className="text-[10px] text-slate-500 uppercase font-semibold">Score Total</div>
-                            <div className="font-extrabold text-amber-400 font-mono text-sm">
-                              {entry.score.toLocaleString()} pts
+                        <div className="flex items-center gap-2 shrink-0">
+                          <div className="text-right font-mono">
+                            <div
+                              className={`font-bold ${p.returnPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}
+                            >
+                              {p.returnPct >= 0 ? '+' : ''}
+                              {p.returnPct.toFixed(2)}%
                             </div>
+                            <div className="text-[10px] text-cyan-300">{p.score} pts</div>
                           </div>
-                          <div>
-                            <div className="text-[10px] text-slate-500 uppercase font-semibold">Capital Final</div>
-                            <div className="font-bold text-emerald-400 font-mono">
-                              ${entry.finalEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                            </div>
-                          </div>
+                          {isGameMaster && !p.isAiBot && p.userId && p.userId !== user?.id && (
+                            <button
+                              type="button"
+                              title="Nommer Meneur de Jeu"
+                              onClick={() =>
+                                handleGmMoment({ action: 'TRANSFER_GM', transferToUserId: p.userId! })
+                              }
+                              className="p-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 border border-amber-500/30 text-amber-300"
+                            >
+                              <UserCheck className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
                   </div>
-
-                  {/* Leaderboard Table */}
-                  <div className="rounded-2xl bg-slate-900/90 border border-slate-700/80 shadow-2xl overflow-hidden">
-                    <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                        <Trophy className="w-4 h-4 text-amber-400" />
-                        Classement Général des Survivants de Volatilité
-                      </h3>
-                      <span className="text-xs text-slate-400">
-                        Top {leaderboard.length} performances enregistrées
-                      </span>
-                    </div>
-
-                    <div className="overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="bg-slate-950/80 text-slate-400 uppercase font-semibold border-b border-slate-800">
-                          <tr>
-                            <th className="py-3 px-4">Rang</th>
-                            <th className="py-3 px-4">Trader</th>
-                            <th className="py-3 px-4">Boss Affronté</th>
-                            <th className="py-3 px-4 text-right">Capital Final</th>
-                            <th className="py-3 px-4 text-right">PnL Net</th>
-                            <th className="py-3 px-4 text-right">Max Drawdown</th>
-                            <th className="py-3 px-4 text-center">Rang</th>
-                            <th className="py-3 px-4 text-right">Score</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-slate-800/60 text-slate-300">
-                          {leaderboard.map((row) => (
-                            <tr key={row.runId} className="hover:bg-slate-800/40 transition-colors">
-                              <td className="py-3 px-4 font-mono font-bold text-white">
-                                #{row.rank}
-                              </td>
-                              <td className="py-3 px-4 font-semibold text-white">
-                                {row.traderName}
-                              </td>
-                              <td className="py-3 px-4 text-slate-400">
-                                {row.bossName}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono font-bold text-emerald-400">
-                                ${row.finalEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                              </td>
-                              <td
-                                className={`py-3 px-4 text-right font-mono font-bold ${
-                                  row.netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                }`}
-                              >
-                                {row.netPnl >= 0 ? `+$${row.netPnl.toLocaleString()}` : `-$${Math.abs(row.netPnl).toLocaleString()}`}
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono text-rose-400">
-                                -{row.maxDrawdownPct.toFixed(1)}%
-                              </td>
-                              <td className="py-3 px-4 text-center">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-black ${
-                                    row.rankGrade === 'SSS'
-                                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                      : row.rankGrade === 'S'
-                                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                      : row.rankGrade === 'A'
-                                      ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                                      : 'bg-slate-700 text-slate-300'
-                                  }`}
-                                >
-                                  {row.rankGrade}
-                                </span>
-                              </td>
-                              <td className="py-3 px-4 text-right font-mono font-extrabold text-amber-400">
-                                {row.score.toLocaleString()} pts
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
                 </div>
-              )}
-
-              {/* TAB 3: USER HISTORY */}
-              {activeTab === 'history' && (
-                <div className="space-y-4">
-                  {myHistory.length === 0 ? (
-                    <div className="rounded-2xl bg-slate-900/80 border border-slate-800 p-12 text-center space-y-3">
-                      <div className="w-12 h-12 rounded-full bg-slate-800 flex items-center justify-center mx-auto text-slate-400">
-                        <History className="w-6 h-6" />
-                      </div>
-                      <h3 className="text-base font-bold text-white">Aucun run enregistré</h3>
-                      <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                        Lancez votre premier combat de survie contre Lehman Brothers ou Covid-19 pour débloquer votre premier rapport d'audit.
-                      </p>
-                      <button
-                        onClick={() => setActiveTab('arena')}
-                        className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs"
-                      >
-                        Rejoindre l'Arène
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-3">
-                      {myHistory.map((item) => (
-                        <div
-                          key={item.id}
-                          className="rounded-2xl bg-slate-900/90 border border-slate-700/80 p-5 shadow-xl space-y-3"
-                        >
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                            <div className="flex items-center gap-2.5">
-                              <span
-                                className={`px-2.5 py-1 rounded text-xs font-black ${
-                                  item.rankGrade === 'SSS'
-                                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                                    : item.rankGrade === 'S'
-                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                    : item.rankGrade === 'A'
-                                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
-                                    : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-                                }`}
-                              >
-                                RANG {item.rankGrade}
-                              </span>
-                              <h4 className="text-sm font-bold text-white">{item.bossName}</h4>
-                              <span className="text-xs text-slate-500 font-mono">
-                                ({new Date(item.createdAt).toLocaleDateString()})
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                              <span className="text-xs font-bold font-mono text-amber-400">
-                                {item.score.toLocaleString()} pts (+{item.xpEarned} XP)
-                              </span>
-                              <span
-                                className={`text-xs px-2 py-0.5 rounded font-semibold ${
-                                  item.survived
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-red-500/20 text-red-300'
-                                }`}
-                              >
-                                {item.survived ? 'Survécu (180s)' : 'Liquidé'}
-                              </span>
-                            </div>
-                          </div>
-
-                          {/* Stats Grid */}
-                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs">
-                            <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-                              <span className="text-slate-500">Capital Final :</span>
-                              <div className="font-mono font-bold text-white text-sm">
-                                ${item.finalEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                              </div>
-                            </div>
-                            <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-                              <span className="text-slate-500">PnL Net :</span>
-                              <div
-                                className={`font-mono font-bold text-sm ${
-                                  item.netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                                }`}
-                              >
-                                {item.netPnl >= 0 ? `+$${item.netPnl.toLocaleString()}` : `-$${Math.abs(item.netPnl).toLocaleString()}`}
-                              </div>
-                            </div>
-                            <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-                              <span className="text-slate-500">Drawdown Max :</span>
-                              <div className="font-mono font-bold text-rose-400 text-sm">
-                                -{item.maxDrawdownPct.toFixed(1)}%
-                              </div>
-                            </div>
-                            <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
-                              <span className="text-slate-500">Titre Obtenu :</span>
-                              <div className="font-semibold text-indigo-300 text-xs truncate">
-                                {item.titleEarned}
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* Audit Feedback */}
-                          <div className="rounded-xl bg-slate-800/60 p-3 border border-slate-700/60 text-xs text-slate-300">
-                            <span className="font-bold text-amber-300 flex items-center gap-1 mb-1">
-                              <Sparkles className="w-3.5 h-3.5" />
-                              Audit Algorithmique ESPRIT :
-                            </span>
-                            {item.auditFeedback}
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-
-          {/* GAME OVER / VICTORY DEBRIEF MODAL */}
-          <AnimatePresence>
-            {runResult && (
-              <motion.div
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md"
-              >
-                <motion.div
-                  initial={{ scale: 0.9, opacity: 0 }}
-                  animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 0.9, opacity: 0 }}
-                  className="rounded-3xl bg-slate-900 border border-slate-700/80 p-6 md:p-8 max-w-xl w-full shadow-2xl relative overflow-hidden space-y-6"
-                >
-                  <div className="text-center space-y-2">
-                    <span
-                      className={`inline-block text-5xl md:text-6xl font-black tracking-widest px-6 py-2 rounded-2xl border ${
-                        runResult.rankGrade === 'SSS'
-                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/50 shadow-2xl shadow-amber-500/40 animate-pulse'
-                          : runResult.rankGrade === 'S'
-                          ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50 shadow-xl'
-                          : runResult.rankGrade === 'A'
-                          ? 'bg-sky-500/20 text-sky-300 border-sky-500/50'
-                          : runResult.rankGrade === 'B'
-                          ? 'bg-purple-500/20 text-purple-300 border-purple-500/50'
-                          : 'bg-rose-500/20 text-rose-300 border-rose-500/50'
-                      }`}
-                    >
-                      {runResult.rankGrade}
-                    </span>
-
-                    <h2 className="text-2xl font-black text-white mt-2">
-                      {runResult.survived ? 'SURVIE MACRO TRIOMPHALE 🏅' : 'LIQUIDATION TOTALE (GAME OVER) 💀'}
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      Boss affronté : <span className="text-white font-semibold">{runResult.bossName}</span>
-                    </p>
-                  </div>
-
-                  {/* Score & Rewards */}
-                  <div className="rounded-2xl bg-gradient-to-r from-amber-950/30 via-slate-800 to-amber-950/30 p-4 border border-amber-500/30 text-center space-y-1">
-                    <div className="text-xs uppercase tracking-wider text-amber-300 font-bold">
-                      Score Institutionnel E-Sport
-                    </div>
-                    <div className="text-3xl font-black font-mono text-amber-400">
-                      {runResult.score.toLocaleString()} <span className="text-sm">pts</span>
-                    </div>
-                    <div className="text-xs text-slate-300">
-                      +{runResult.xpEarned} XP Débloqués · Titre :{' '}
-                      <span className="font-bold text-white">{runResult.titleEarned}</span>
-                    </div>
-                  </div>
-
-                  {/* Financial Stats Summary */}
-                  <div className="grid grid-cols-3 gap-2.5 text-center text-xs">
-                    <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                      <span className="text-slate-500 text-[10px] uppercase font-semibold">Capital Final</span>
-                      <div className="font-mono font-bold text-white text-sm mt-0.5">
-                        ${runResult.finalEquity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
-                      </div>
-                    </div>
-                    <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                      <span className="text-slate-500 text-[10px] uppercase font-semibold">PnL Net</span>
-                      <div
-                        className={`font-mono font-bold text-sm mt-0.5 ${
-                          runResult.netPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                        }`}
-                      >
-                        {runResult.netPnl >= 0 ? `+$${runResult.netPnl.toLocaleString()}` : `-$${Math.abs(runResult.netPnl).toLocaleString()}`}
-                      </div>
-                    </div>
-                    <div className="bg-slate-950/70 p-3 rounded-xl border border-slate-800">
-                      <span className="text-slate-500 text-[10px] uppercase font-semibold">Max Drawdown</span>
-                      <div className="font-mono font-bold text-rose-400 text-sm mt-0.5">
-                        -{runResult.maxDrawdownPct.toFixed(1)}%
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Detailed Institutional Audit Feedback */}
-                  <div className="rounded-2xl bg-slate-800/80 p-4 border border-slate-700 text-xs text-slate-300 leading-relaxed space-y-1.5">
-                    <div className="font-bold text-amber-400 flex items-center gap-1.5">
-                      <Sparkles className="w-4 h-4 text-amber-400" />
-                      Rapport d'Audit du Desk de Risque ESPRIT :
-                    </div>
-                    <p>{runResult.auditFeedback}</p>
-                  </div>
-
-                  {/* Actions */}
-                  <div className="flex items-center gap-3">
-                    <button
-                      onClick={() => {
-                        setRunResult(null);
-                        if (selectedBoss) handleStartRun(selectedBoss);
-                      }}
-                      className="flex-1 py-3 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <RotateCcw className="w-4 h-4" />
-                      Rejouer ce Boss
-                    </button>
-                    <button
-                      onClick={() => {
-                        setRunResult(null);
-                        setGameActive(false);
-                      }}
-                      className="px-5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs transition-colors"
-                    >
-                      Retour au Salon
-                    </button>
-                  </div>
-                </motion.div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </PageTransition>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
     </AppShell>
   );
 };
-
-export default FlashCrashArenaPage;

@@ -38,6 +38,8 @@ public class BinanceMarketDataProvider implements MarketDataProvider {
     private final ObjectMapper objectMapper;
     private final Set<String> subscribedCryptoPairs = ConcurrentHashMap.newKeySet();
     private final Map<String, String> pairToAppSymbol = new ConcurrentHashMap<>();
+    private final Map<String, Double> open24hByPair = new ConcurrentHashMap<>();
+    private volatile long last24hStatsFetchMs = 0L;
     private final ScheduledExecutorService reconnectExecutor = Executors.newSingleThreadScheduledExecutor();
 
     private volatile WebSocket webSocket;
@@ -174,6 +176,10 @@ public class BinanceMarketDataProvider implements MarketDataProvider {
         if (!clean.endsWith("USDT") && !clean.endsWith("BUSD") && !clean.endsWith("USD")) {
             clean = clean + "USDT";
         }
+        // Binance a migré MATIC -> POL (POLUSDT) en septembre 2024
+        if ("MATICUSDT".equals(clean) || "MATICBUSD".equals(clean)) {
+            return "POLUSDT";
+        }
         return clean;
     }
 
@@ -254,7 +260,9 @@ public class BinanceMarketDataProvider implements MarketDataProvider {
             symbolsParam.append("]");
 
             String encoded = java.net.URLEncoder.encode(symbolsParam.toString(), StandardCharsets.UTF_8);
-            String url = restBaseUrl + "/ticker/price?symbols=" + encoded;
+            long nowMs = System.currentTimeMillis();
+            boolean fetch24hStats = (nowMs - last24hStatsFetchMs) > 30_000L || open24hByPair.size() < pairs.size();
+            String url = restBaseUrl + (fetch24hStats ? "/ticker/24hr?symbols=" : "/ticker/price?symbols=") + encoded;
             HttpRequest request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .timeout(Duration.ofSeconds(4))
@@ -263,17 +271,38 @@ public class BinanceMarketDataProvider implements MarketDataProvider {
 
             HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() == 200) {
+                if (fetch24hStats) {
+                    last24hStatsFetchMs = nowMs;
+                }
                 JsonNode array = objectMapper.readTree(response.body());
                 if (array.isArray()) {
                     Instant now = Instant.now();
                     for (JsonNode item : array) {
                         String rawSymbol = item.path("symbol").asText().toUpperCase();
-                        double price = item.path("price").asDouble();
+                        double price = fetch24hStats
+                                ? item.path("lastPrice").asDouble(item.path("price").asDouble(0.0))
+                                : item.path("price").asDouble(0.0);
+                        if (fetch24hStats) {
+                            double open24 = item.path("openPrice").asDouble(item.path("prevClosePrice").asDouble(0.0));
+                            if (open24 > 0.0) {
+                                open24hByPair.put(rawSymbol, open24);
+                            }
+                        }
                         if (price > 0) {
                             String appSymbol = pairToAppSymbol.getOrDefault(rawSymbol, "BINANCE:" + rawSymbol);
+                            Double open24 = open24hByPair.get(rawSymbol);
+                            BigDecimal prevCloseBd = (open24 != null && open24 > 0.0) ? BigDecimal.valueOf(open24) : null;
+                            BigDecimal changePctBd = null;
+                            if (fetch24hStats && !item.path("priceChangePercent").isMissingNode()) {
+                                changePctBd = BigDecimal.valueOf(item.path("priceChangePercent").asDouble(0.0));
+                            } else if (open24 != null && open24 > 0.0) {
+                                changePctBd = BigDecimal.valueOf(((price - open24) / open24) * 100.0);
+                            }
                             MarketQuoteDto quoteDto = MarketQuoteDto.builder()
                                     .symbol(appSymbol)
                                     .price(BigDecimal.valueOf(price))
+                                    .previousClose(prevCloseBd)
+                                    .change24hPct(changePctBd)
                                     .ts(now)
                                     .source("BINANCE")
                                     .build();
@@ -348,6 +377,10 @@ public class BinanceMarketDataProvider implements MarketDataProvider {
                 } else if ("24hrMiniTicker".equalsIgnoreCase(eventType)) {
                     String rawSymbol = root.path("s").asText().toUpperCase();
                     double price = root.path("c").asDouble();
+                    double open24h = root.path("o").asDouble(0.0);
+                    if (open24h > 0.0) {
+                        open24hByPair.put(rawSymbol, open24h);
+                    }
                     long timestampMs = root.path("E").asLong();
 
                     emitQuote(rawSymbol, price, timestampMs);
@@ -361,9 +394,17 @@ public class BinanceMarketDataProvider implements MarketDataProvider {
             if (price <= 0 || quoteListener == null) return;
 
             String appSymbol = pairToAppSymbol.getOrDefault(rawSymbol, "BINANCE:" + rawSymbol);
+            Double open24h = open24hByPair.get(rawSymbol);
+            BigDecimal prevCloseBd = (open24h != null && open24h > 0.0) ? BigDecimal.valueOf(open24h) : null;
+            BigDecimal changePctBd = (open24h != null && open24h > 0.0)
+                    ? BigDecimal.valueOf(((price - open24h) / open24h) * 100.0)
+                    : null;
+
             MarketQuoteDto quoteDto = MarketQuoteDto.builder()
                     .symbol(appSymbol)
                     .price(BigDecimal.valueOf(price))
+                    .previousClose(prevCloseBd)
+                    .change24hPct(changePctBd)
                     .ts(Instant.ofEpochMilli(timestampMs > 0 ? timestampMs : System.currentTimeMillis()))
                     .source("BINANCE")
                     .build();

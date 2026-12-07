@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { PortfolioSummary, PositionItem, TradeItem } from '../api/trading';
+import { getAssetDisplay } from '../utils/assetCatalog';
 import { PortfolioSkeleton, EmptyState, AnimatedTabs, AssetLogo } from './ui';
 import { SlTpConfigModal } from './SlTpConfigModal';
 import { RiskLimitsModal } from './risk/RiskLimitsModal';
 import { PortfolioRiskAnalyticsView } from './risk/PortfolioRiskAnalyticsView';
+import { PortfolioDiversificationChart } from './PortfolioDiversificationChart';
+import { PhysicalWalletView } from './wallet/PhysicalWalletView';
+import { usePendingLimitOrders } from '../hooks/usePendingLimitOrders';
+import { PendingLimitOrdersList } from './trading/PendingLimitOrdersList';
 import {
   TrendingUp,
   TrendingDown,
@@ -17,6 +23,9 @@ import {
   Shield,
   ShieldAlert,
   SlidersHorizontal,
+  PieChart,
+  Wallet,
+  Table2,
 } from 'lucide-react';
 
 interface PortfolioPanelProps {
@@ -52,11 +61,15 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
   onSell,
   onPositionUpdated,
 }) => {
-  const [tab, setTab] = useState<'positions' | 'trades' | 'risk'>('positions');
+  const [viewMode, setViewMode] = useState<'wallet' | 'table'>('wallet');
+  const [tab, setTab] = useState<'positions' | 'pending' | 'trades' | 'diversification' | 'risk'>('positions');
   const [expanded, setExpanded] = useState(true);
+  const [focusOrdersNonce, setFocusOrdersNonce] = useState<number>(0);
   const [selectedSlTpPos, setSelectedSlTpPos] = useState<PositionItem | null>(null);
   const [isSlTpOpen, setIsSlTpOpen] = useState<boolean>(false);
   const [isLimitsOpen, setIsLimitsOpen] = useState<boolean>(false);
+  const [deckVersion, setDeckVersion] = useState<number>(0);
+  const pending = usePendingLimitOrders(0, 10000, true);
 
   const openSlTp = (pos: PositionItem) => {
     setSelectedSlTpPos(pos);
@@ -64,6 +77,7 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
   };
 
   const handleSlTpUpdated = () => {
+    setDeckVersion((v) => v + 1);
     onPositionUpdated?.();
   };
 
@@ -90,8 +104,65 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
               · {positions.length} position{positions.length > 1 ? 's' : ''}
             </span>
           )}
+          {pending.orders.length > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpanded(true);
+                if (viewMode === 'table') {
+                  setTab('pending');
+                } else {
+                  setFocusOrdersNonce((n) => n + 1);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-[10px] font-mono font-bold text-amber-300 transition-colors"
+              title="Voir et gérer vos ordres limites en attente dans le carnet L2"
+            >
+              <Clock className="w-3 h-3" />
+              <span>
+                {pending.orders.length} limite{pending.orders.length > 1 ? 's' : ''} L2
+              </span>
+            </button>
+          )}
         </div>
         <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-[#070B14] border border-subtle">
+            <button
+              type="button"
+              onClick={() => setViewMode('wallet')}
+              className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold flex items-center gap-1 transition ${
+                viewMode === 'wallet'
+                  ? 'bg-amber-400/20 text-amber-300 border border-amber-400/35'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="Vue Portefeuille Réel avec casiers et cartes d’actifs"
+            >
+              <Wallet className="w-3 h-3" />
+              <span className="hidden md:inline">Portefeuille Réel</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`px-2 py-1 rounded-md text-[10px] font-mono font-semibold flex items-center gap-1 transition ${
+                viewMode === 'table'
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-400/35'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+              title="Vue Tableau Compact"
+            >
+              <Table2 className="w-3 h-3" />
+              <span className="hidden md:inline">Tableau</span>
+            </button>
+          </div>
+          <Link
+            to="/app/structurer"
+            className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 hover:bg-emerald-500/22 border border-emerald-500/30 text-[11px] text-emerald-300 font-semibold transition"
+            title="Ouvrir le Structureur Quantitatif Anti-Pertes (GMV + ERC + Min-CVaR + Inv-DD)"
+          >
+            <Shield className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Structureur</span>
+          </Link>
           <button
             type="button"
             onClick={() => setIsLimitsOpen(true)}
@@ -111,7 +182,25 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
         </div>
       </div>
 
-      {expanded && (
+      {expanded && viewMode === 'wallet' && (
+        <div className="p-3 sm:p-4 bg-[#070B14]/35">
+          <PhysicalWalletView
+            summary={summary}
+            positions={positions}
+            trades={trades}
+            onBuy={onBuy}
+            onSell={onSell}
+            onOpenSlTp={openSlTp}
+            onOpenLimits={() => setIsLimitsOpen(true)}
+            onRefresh={handleSlTpUpdated}
+            deckVersion={deckVersion}
+            pendingOrdersState={pending}
+            focusOrdersNonce={focusOrdersNonce}
+          />
+        </div>
+      )}
+
+      {expanded && viewMode === 'table' && (
         <>
           {summary && (
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 border-b border-subtle bg-[#070B14]/40">
@@ -178,14 +267,24 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
               accent="cyan"
               tabs={[
                 { id: 'positions', label: 'Positions Ouvertes', badge: positions.length },
+                { id: 'pending', label: 'Ordres Limites', icon: Clock, badge: pending.orders.length },
                 { id: 'trades', label: 'Historique Trades', badge: trades.length },
+                { id: 'diversification', label: 'Contenu du portefeuille', icon: PieChart },
                 { id: 'risk', label: 'Risk Intelligence & VaR', icon: ShieldAlert },
               ]}
             />
           </div>
 
           {/* Content */}
-          {tab === 'risk' ? (
+          {tab === 'diversification' ? (
+            <div className="p-4 sm:p-5 bg-[#070B14]/30">
+              <PortfolioDiversificationChart
+                summary={summary}
+                positions={positions}
+                onSelectSymbol={onBuy}
+              />
+            </div>
+          ) : tab === 'risk' ? (
             <div className="p-4 sm:p-5 overflow-y-auto max-h-[850px] bg-[#070B14]/30">
               <PortfolioRiskAnalyticsView
                 onOpenLimitsModal={() => setIsLimitsOpen(true)}
@@ -206,7 +305,7 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
                 <table className="w-full text-xs font-mono tabular-nums">
                   <thead className="sticky top-0 bg-[#0B1220] border-b border-subtle z-10">
                     <tr className="text-slate-400 uppercase text-[10px] tracking-wider">
-                      <th className="px-4 py-2.5 text-left font-medium">Symbole</th>
+                      <th className="px-4 py-2.5 text-left font-medium">Actif</th>
                       <th className="px-3 py-2.5 text-right font-medium">Quantité</th>
                       <th className="px-3 py-2.5 text-right font-medium">PRU Moy.</th>
                       <th className="px-3 py-2.5 text-right font-medium">Dernier</th>
@@ -220,8 +319,15 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
                       <tr key={pos.symbol} className="hover:bg-[#142035]/60 transition">
                         <td className="px-4 py-2.5 font-semibold text-white">
                           <div className="flex items-center gap-2">
-                            <AssetLogo symbol={pos.symbol} size="xs" />
-                            <span>{pos.symbol}</span>
+                            <AssetLogo symbol={pos.symbol} size="sm" />
+                            <div className="min-w-0">
+                              <div className="font-sans font-bold text-white leading-tight truncate">
+                                {getAssetDisplay(pos.symbol).realName}
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-400">
+                                {getAssetDisplay(pos.symbol).displaySymbol}
+                              </div>
+                            </div>
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-right text-slate-300">
@@ -317,6 +423,16 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
                   </tbody>
                 </table>
               )
+            ) : tab === 'pending' ? (
+              <PendingLimitOrdersList
+                orders={pending.orders}
+                loading={pending.loading}
+                cancellingId={pending.cancellingId}
+                error={pending.error}
+                variant="table"
+                onCancel={pending.cancelOrder}
+                onRefresh={() => void pending.refresh(false)}
+              />
             ) : trades.length === 0 ? (
               <EmptyState
                 compact
@@ -329,7 +445,7 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
                 <thead className="sticky top-0 bg-[#0B1220] border-b border-subtle z-10">
                   <tr className="text-slate-400 uppercase text-[10px] tracking-wider">
                     <th className="px-4 py-2.5 text-left font-medium">Heure</th>
-                    <th className="px-3 py-2.5 text-left font-medium">Symbole</th>
+                    <th className="px-3 py-2.5 text-left font-medium">Actif</th>
                     <th className="px-3 py-2.5 text-center font-medium">Côté</th>
                     <th className="px-3 py-2.5 text-center font-medium">Déclencheur</th>
                     <th className="px-3 py-2.5 text-right font-medium">Quantité</th>
@@ -344,9 +460,16 @@ export const PortfolioPanel: React.FC<PortfolioPanelProps> = ({
                         {new Date(t.ts).toLocaleTimeString('fr-FR')}
                       </td>
                       <td className="px-3 py-2.5 text-white font-semibold">
-                        <div className="flex items-center gap-1.5">
+                        <div className="flex items-center gap-2">
                           <AssetLogo symbol={t.symbol} size="xs" />
-                          <span>{t.symbol}</span>
+                          <div className="min-w-0">
+                            <span className="font-sans font-bold text-white">
+                              {getAssetDisplay(t.symbol).shortName}
+                            </span>
+                            <span className="ml-1.5 text-[10px] font-mono text-slate-400">
+                              {getAssetDisplay(t.symbol).displaySymbol}
+                            </span>
+                          </div>
                         </div>
                       </td>
                       <td className="px-3 py-2.5 text-center">

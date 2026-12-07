@@ -21,5 +21,8 @@ public class LearningModuleDto {
     private int durationMinutes;
     private int lessonsCount;
     private String quizId;
+    private String certificationBadgeCode;
+    private String certificationTitle;
+    private String rewardPreviewSummary;
     private List<LearningLessonDto> lessons;
 }

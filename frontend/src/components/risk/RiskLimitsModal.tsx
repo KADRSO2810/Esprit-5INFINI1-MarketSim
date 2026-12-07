@@ -1,11 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { RiskLimits, getRiskLimits, updateRiskLimits } from '../../api/trading';
-import { AnimatedModal, useToast, OrbitalSpinner } from '../ui';
+import { AnimatedModal, useToast, OrbitalSpinner, StatusAlert } from '../ui';
 import {
   Shield,
   RotateCcw,
   Check,
-  AlertCircle,
   Percent,
   Layers,
   PieChart,
@@ -23,6 +22,11 @@ const DEFAULT_LIMITS: RiskLimits = {
   maxAssetExposurePct: 20.0,
   maxSectorExposurePct: 40.0,
   maxPortfolioExposurePct: 100.0,
+  maxEquityPct: 50.0,
+  maxCryptoPct: 20.0,
+  maxForexPct: 25.0,
+  maxCommodityPct: 25.0,
+  maxBondPct: 30.0,
 };
 
 export const RiskLimitsModal: React.FC<RiskLimitsModalProps> = ({
@@ -80,7 +84,7 @@ export const RiskLimitsModal: React.FC<RiskLimitsModalProps> = ({
   };
 
   return (
-    <AnimatedModal isOpen={isOpen} onClose={onClose} maxWidthClass="max-w-md">
+    <AnimatedModal isOpen={isOpen} onClose={onClose} maxWidthClass="max-w-lg">
       {/* Header */}
       <div className="shrink-0 flex items-center justify-between px-5 py-3.5 border-b border-subtle bg-[#0B1220]">
         <div className="flex items-center gap-2.5">
@@ -111,10 +115,14 @@ export const RiskLimitsModal: React.FC<RiskLimitsModalProps> = ({
         <form onSubmit={handleSave} className="flex flex-col flex-1 min-h-0 overflow-hidden">
           <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 trading-scrollbar">
             {error && (
-              <div className="flex items-start gap-2 text-rose-300 text-xs bg-rose-500/10 border border-rose-500/25 rounded-xl px-3 py-2.5">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                <span>{error}</span>
-              </div>
+              <StatusAlert
+                variant="error"
+                compact
+                title="Politique de risque"
+                message={error}
+                animKey={error}
+                onDismiss={() => setError(null)}
+              />
             )}
 
             {/* 1. Max Risk per trade */}
@@ -238,6 +246,48 @@ export const RiskLimitsModal: React.FC<RiskLimitsModalProps> = ({
                   }
                   className="w-full accent-emerald-400 cursor-pointer"
                 />
+              </div>
+            </div>
+
+            {/* 5. Plafonds par Carte d'Actif (liaison Portefeuille & Cartes Liquidité) */}
+            <div className="bg-[#070B14] border border-sky-500/25 rounded-xl p-3.5 space-y-3">
+              <div>
+                <div className="text-xs font-bold text-sky-300 flex items-center gap-1.5">
+                  <PieChart className="w-3.5 h-3.5" />
+                  Plafonds d’Alimentation par Carte d’Actif (% Portefeuille)
+                </div>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">
+                  Contrôle directement combien de la Carte Liquidité vous pouvez transférer sur chaque carte d’actif dans votre portefeuille.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {[
+                  { key: 'maxEquityPct' as const, label: 'Carte Actions (EQUITY)', val: limits.maxEquityPct ?? 50, color: 'accent-sky-400 text-sky-300' },
+                  { key: 'maxCryptoPct' as const, label: 'Carte Crypto (24/7)', val: limits.maxCryptoPct ?? 20, color: 'accent-violet-400 text-violet-300' },
+                  { key: 'maxForexPct' as const, label: 'Carte Forex (Devises)', val: limits.maxForexPct ?? 25, color: 'accent-emerald-400 text-emerald-300' },
+                  { key: 'maxCommodityPct' as const, label: 'Carte Matières Prem.', val: limits.maxCommodityPct ?? 25, color: 'accent-amber-400 text-amber-300' },
+                  { key: 'maxBondPct' as const, label: 'Carte Obligations', val: limits.maxBondPct ?? 30, color: 'accent-rose-400 text-rose-300' },
+                ].map((cls) => (
+                  <div key={cls.key} className="rounded-lg bg-[#0B1220] border border-subtle p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-300 font-medium">{cls.label}</span>
+                      <span className={`font-mono font-bold tabular-nums ${cls.color.split(' ')[1]}`}>
+                        {cls.val}%
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="100"
+                      step="5"
+                      value={cls.val}
+                      onChange={(e) =>
+                        setLimits({ ...limits, [cls.key]: parseFloat(e.target.value) })
+                      }
+                      className={`w-full cursor-pointer ${cls.color.split(' ')[0]}`}
+                    />
+                  </div>
+                ))}
               </div>
             </div>
           </div>

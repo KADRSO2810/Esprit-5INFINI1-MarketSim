@@ -41,6 +41,26 @@ public class RiskLimit {
     @Column(name = "max_portfolio_exposure_pct", nullable = false, precision = 5, scale = 2)
     private BigDecimal maxPortfolioExposurePct = new BigDecimal("100.00");
 
+    @Builder.Default
+    @Column(name = "max_equity_pct", precision = 5, scale = 2)
+    private BigDecimal maxEquityPct = new BigDecimal("50.00");
+
+    @Builder.Default
+    @Column(name = "max_crypto_pct", precision = 5, scale = 2)
+    private BigDecimal maxCryptoPct = new BigDecimal("20.00");
+
+    @Builder.Default
+    @Column(name = "max_forex_pct", precision = 5, scale = 2)
+    private BigDecimal maxForexPct = new BigDecimal("25.00");
+
+    @Builder.Default
+    @Column(name = "max_commodity_pct", precision = 5, scale = 2)
+    private BigDecimal maxCommodityPct = new BigDecimal("25.00");
+
+    @Builder.Default
+    @Column(name = "max_bond_pct", precision = 5, scale = 2)
+    private BigDecimal maxBondPct = new BigDecimal("30.00");
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;

@@ -2,27 +2,31 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
-import { registerUser, loginUser } from '../api/auth';
-import { OrbitalSpinner, useToast } from '../components/ui';
+import { registerUser, loginUser, checkPseudoAvailability } from '../api/auth';
+import { OrbitalSpinner, ThemeToggle, useToast, StatusAlert } from '../components/ui';
 import {
   AuthenticationSuccessAnimation,
   CinematicLoginBackground,
   useAuthTransition,
 } from '../components/auth';
+import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import {
   TrendingUp,
   Lock,
   Mail,
-  AlertCircle,
   ArrowRight,
   CheckCircle2,
   ShieldCheck,
   Eye,
   EyeOff,
+  AtSign,
+  XCircle,
 } from 'lucide-react';
 import axios from 'axios';
 
 export const Register: React.FC = () => {
+  const [pseudo, setPseudo] = useState('');
+  const [pseudoStatus, setPseudoStatus] = useState<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -48,13 +52,53 @@ export const Register: React.FC = () => {
     };
   }, []);
 
+  // Vérification en direct de la disponibilité du pseudo unique
+  useEffect(() => {
+    const clean = pseudo.trim().replace(/^@/, '');
+    if (!clean) {
+      setPseudoStatus('idle');
+      return;
+    }
+    if (!/^[a-zA-Z0-9_-]{3,30}$/.test(clean) || /^admin($|_)/i.test(clean)) {
+      setPseudoStatus('invalid');
+      return;
+    }
+    setPseudoStatus('checking');
+    const handle = window.setTimeout(async () => {
+      try {
+        const res = await checkPseudoAvailability(clean);
+        setPseudoStatus(res.available ? 'available' : 'taken');
+      } catch {
+        setPseudoStatus('idle');
+      }
+    }, 320);
+    return () => window.clearTimeout(handle);
+  }, [pseudo]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting || authSuccess) return;
     setError(null);
 
-    if (!email.trim() || !password) {
-      setError('Veuillez renseigner tous les champs obligatoires.');
+    const cleanPseudo = pseudo.trim().replace(/^@/, '');
+
+    if (!cleanPseudo || !email.trim() || !password) {
+      setError('Veuillez renseigner votre pseudo unique, votre email et votre mot de passe.');
+      return;
+    }
+
+    if (!/^[a-zA-Z0-9_-]{3,30}$/.test(cleanPseudo)) {
+      setError("Le pseudo doit contenir entre 3 et 30 caractères (lettres, chiffres, '_' ou '-').");
+      return;
+    }
+
+    if (/^admin($|_)/i.test(cleanPseudo)) {
+      setError("Le pseudo 'admin' est strictement réservé à l'administrateur.");
+      return;
+    }
+
+    if (pseudoStatus === 'taken') {
+      setError(`Le pseudo @${cleanPseudo} est déjà utilisé par un autre trader.`);
       return;
     }
 
@@ -71,11 +115,14 @@ export const Register: React.FC = () => {
     setIsSubmitting(true);
     try {
       const trimmedEmail = email.trim();
-      await registerUser({ email: trimmedEmail, password });
+      await registerUser({ email: trimmedEmail, pseudo: cleanPseudo, password });
       const loginRes = await loginUser({ email: trimmedEmail, password });
       await login(loginRes.accessToken);
       setAuthSuccess(true);
-      toast.success('Compte trader créé', 'Portefeuille initial de $100,000 provisionné.');
+      toast.success(
+        'Compte trader créé',
+        `Bienvenue @${cleanPseudo} ! Email de confirmation MarketSim envoyé et portefeuille de $100,000 provisionné.`
+      );
 
       const reduced =
         typeof window !== 'undefined' &&
@@ -105,6 +152,10 @@ export const Register: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#070B14] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
       <CinematicLoginBackground />
+
+      <div className="fixed top-4 right-4 z-30">
+        <ThemeToggle compact />
+      </div>
 
       <div className="sm:mx-auto sm:w-full sm:max-w-md relative z-10">
         <div className="flex items-center justify-center gap-2.5 mb-4">
@@ -151,13 +202,65 @@ export const Register: React.FC = () => {
           </div>
 
           {error && (
-            <div className="mb-5 p-3.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <p className="text-xs text-rose-300 font-medium leading-relaxed">{error}</p>
-            </div>
+            <StatusAlert
+              variant="error"
+              compact
+              title="Inscription impossible"
+              message={error}
+              animKey={error}
+              onDismiss={() => setError(null)}
+              className="mb-5"
+            />
           )}
 
           <form className="space-y-4" onSubmit={handleSubmit}>
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="reg-pseudo"
+                  className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300"
+                >
+                  Pseudo Unique (Définitif)
+                </label>
+                {pseudoStatus === 'available' && (
+                  <span className="text-[10px] font-mono font-bold text-emerald-400 flex items-center gap-1">
+                    <CheckCircle2 className="w-3 h-3" /> Disponible
+                  </span>
+                )}
+                {pseudoStatus === 'taken' && (
+                  <span className="text-[10px] font-mono font-bold text-rose-400 flex items-center gap-1">
+                    <XCircle className="w-3 h-3" /> Déjà pris
+                  </span>
+                )}
+                {pseudoStatus === 'invalid' && (
+                  <span className="text-[10px] font-mono font-bold text-amber-400">
+                    3-30 car. (non réservé)
+                  </span>
+                )}
+              </div>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-sky-400">
+                  <AtSign className="h-4 w-4" />
+                </div>
+                <input
+                  id="reg-pseudo"
+                  name="pseudo"
+                  type="text"
+                  autoComplete="username"
+                  required
+                  minLength={3}
+                  maxLength={30}
+                  value={pseudo}
+                  onChange={(e) => setPseudo(e.target.value.replace(/\s+/g, ''))}
+                  placeholder="ex: aziz_quant26"
+                  className="block w-full pl-10 pr-3.5 py-2.5 bg-[#070B14] border border-subtle rounded-xl text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-400 focus:ring-1 focus:ring-sky-400/40 text-sm font-mono transition"
+                />
+              </div>
+              <p className="mt-1 text-[10px] text-slate-500">
+                Identifiant unique pour vos amis, duels 1v1 et messagerie. Ne pourra plus être modifié après inscription.
+              </p>
+            </div>
+
             <div>
               <label
                 htmlFor="reg-email"
@@ -282,6 +385,23 @@ export const Register: React.FC = () => {
               )}
             </button>
           </form>
+
+          <GoogleAuthButton
+            mode="register"
+            onError={(msg) => setError(msg)}
+            onSuccess={async (accessToken, gEmail, gPseudo) => {
+              setEmail(gEmail);
+              await login(accessToken);
+              setAuthSuccess(true);
+              toast.success(
+                'Inscription Google confirmée',
+                `Bienvenue @${gPseudo || 'trader'} ! Email de bienvenue MarketSim envoyé.`
+              );
+              timerRef.current = window.setTimeout(() => {
+                beginTradingEntrance(() => navigate(from, { replace: true }));
+              }, 700);
+            }}
+          />
 
           <div className="mt-6 pt-5 border-t border-subtle flex items-center justify-between text-xs">
             <span className="text-slate-400">Déjà enregistré ?</span>

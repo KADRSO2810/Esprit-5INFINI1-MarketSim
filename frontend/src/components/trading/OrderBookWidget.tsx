@@ -1,11 +1,21 @@
 import React, { useState, useEffect } from 'react';
 import { getOrderBook, OrderBook } from '../../api/trading';
 import {
+  PENDING_ORDERS_UPDATED_EVENT,
+  symbolsMatch,
+  usePendingLimitOrders,
+} from '../../hooks/usePendingLimitOrders';
+import {
   Layers,
   TrendingUp,
   TrendingDown,
   RefreshCw,
+  Clock,
+  XCircle,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
+import { getAssetDisplay } from '../../utils/assetCatalog';
 
 interface OrderBookWidgetProps {
   symbol: string;
@@ -80,6 +90,25 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
   const [orderBook, setOrderBook] = useState<OrderBook | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [viewMode, setViewMode] = useState<'BOTH' | 'BIDS' | 'ASKS' | 'CHART'>('BOTH');
+  const [showPendingDrawer, setShowPendingDrawer] = useState<boolean>(true);
+
+  const {
+    orders: allPendingOrders,
+    cancellingId,
+    cancelOrder,
+  } = usePendingLimitOrders(0, 8000);
+
+  const symbolPendingOrders = allPendingOrders.filter((o) => symbolsMatch(o.symbol, symbol));
+  const otherPendingCount = Math.max(0, allPendingOrders.length - symbolPendingOrders.length);
+  const drawerOrders =
+    symbolPendingOrders.length > 0 ? symbolPendingOrders : allPendingOrders.slice(0, 4);
+
+  const isOwnLevel = (side: 'BUY' | 'SELL', levelPrice: number) =>
+    symbolPendingOrders.some(
+      (o) =>
+        o.side === side &&
+        Math.abs(Number(o.limitPrice) - levelPrice) <= Math.max(0.0001, levelPrice * 0.00001)
+    );
 
   const fetchBook = async () => {
     try {
@@ -103,8 +132,15 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
   useEffect(() => {
     setLoading(true);
     fetchBook();
+    const onPendingChanged = () => {
+      void fetchBook();
+    };
+    window.addEventListener(PENDING_ORDERS_UPDATED_EVENT, onPendingChanged);
     const interval = setInterval(fetchBook, 3500);
-    return () => clearInterval(interval);
+    return () => {
+      window.removeEventListener(PENDING_ORDERS_UPDATED_EVENT, onPendingChanged);
+      clearInterval(interval);
+    };
   }, [symbol]);
 
   // Si un nouveau prix en temps réel arrive et qu'on n'a pas encore de carnet
@@ -129,7 +165,7 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
     return Number.isInteger(val) ? val.toFixed(0) : val.toFixed(2);
   };
 
-  const cleanLabel = symbol.replace(/^BINANCE:/, '').replace(/^COINBASE:/, '');
+  const assetInfo = getAssetDisplay(symbol);
   const rowCount = compact ? 5 : (viewMode === 'BOTH' ? 6 : 12);
 
   return (
@@ -145,7 +181,9 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
               <h3 className="text-xs font-bold text-white uppercase tracking-wider">Carnet d'Ordres L2</h3>
               <span className="flex h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
             </div>
-            <span className="text-[10px] text-slate-400 font-mono">{cleanLabel} • Profondeur Marché</span>
+            <span className="text-[10px] text-slate-400 font-mono">
+              {assetInfo.shortName} ({assetInfo.displaySymbol}) • Profondeur Marché
+            </span>
           </div>
         </div>
 
@@ -250,24 +288,37 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
               {orderBook.asks
                 .slice(0, rowCount)
                 .reverse()
-                .map((entry, idx) => (
-                  <div
-                    key={`ask-${idx}`}
-                    onClick={() => onSelectPrice?.(entry.price, 'SELL')}
-                    className="grid grid-cols-3 py-0.5 px-1 rounded relative cursor-pointer group hover:bg-red-500/10 transition text-[11px]"
-                  >
-                    {/* Barre de profondeur rouge en arrière-plan */}
+                .map((entry, idx) => {
+                  const ownLevel = isOwnLevel('SELL', entry.price);
+                  return (
                     <div
-                      className="absolute inset-y-0 right-0 bg-red-500/15 rounded-r pointer-events-none transition-all duration-300"
-                      style={{ width: `${entry.depthPercentage}%` }}
-                    />
-                    <span className="text-red-400 font-semibold relative z-10 group-hover:underline">
-                      {formatPrice(entry.price)}
-                    </span>
-                    <span className="text-right text-slate-300 relative z-10">{formatQty(entry.quantity)}</span>
-                    <span className="text-right text-slate-400 text-[10px] relative z-10">{formatQty(entry.total)}</span>
-                  </div>
-                ))}
+                      key={`ask-${idx}`}
+                      onClick={() => onSelectPrice?.(entry.price, 'SELL')}
+                      className={`grid grid-cols-3 py-0.5 px-1 rounded relative cursor-pointer group hover:bg-red-500/10 transition text-[11px] ${
+                        ownLevel ? 'ring-1 ring-amber-400/35 bg-amber-500/[0.04]' : ''
+                      }`}
+                    >
+                      {/* Barre de profondeur rouge en arrière-plan */}
+                      <div
+                        className="absolute inset-y-0 right-0 bg-red-500/15 rounded-r pointer-events-none transition-all duration-300"
+                        style={{ width: `${entry.depthPercentage}%` }}
+                      />
+                      <span className="text-red-400 font-semibold relative z-10 group-hover:underline flex items-center gap-1">
+                        <span>{formatPrice(entry.price)}</span>
+                        {ownLevel && (
+                          <span
+                            className="px-1 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[8px] font-bold leading-tight"
+                            title="Vous avez un ordre limite en attente à ce niveau"
+                          >
+                            VOUS
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-right text-slate-300 relative z-10">{formatQty(entry.quantity)}</span>
+                      <span className="text-right text-slate-400 text-[10px] relative z-10">{formatQty(entry.total)}</span>
+                    </div>
+                  );
+                })}
             </div>
           )}
 
@@ -296,24 +347,111 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
             <div className="space-y-0.5 py-1">
               {orderBook.bids
                 .slice(0, rowCount)
-                .map((entry, idx) => (
-                  <div
-                    key={`bid-${idx}`}
-                    onClick={() => onSelectPrice?.(entry.price, 'BUY')}
-                    className="grid grid-cols-3 py-0.5 px-1 rounded relative cursor-pointer group hover:bg-emerald-500/10 transition text-[11px]"
-                  >
-                    {/* Barre de profondeur verte en arrière-plan */}
+                .map((entry, idx) => {
+                  const ownLevel = isOwnLevel('BUY', entry.price);
+                  return (
                     <div
-                      className="absolute inset-y-0 right-0 bg-emerald-500/15 rounded-r pointer-events-none transition-all duration-300"
-                      style={{ width: `${entry.depthPercentage}%` }}
-                    />
-                    <span className="text-emerald-400 font-semibold relative z-10 group-hover:underline">
-                      {formatPrice(entry.price)}
-                    </span>
-                    <span className="text-right text-slate-300 relative z-10">{formatQty(entry.quantity)}</span>
-                    <span className="text-right text-slate-400 text-[10px] relative z-10">{formatQty(entry.total)}</span>
+                      key={`bid-${idx}`}
+                      onClick={() => onSelectPrice?.(entry.price, 'BUY')}
+                      className={`grid grid-cols-3 py-0.5 px-1 rounded relative cursor-pointer group hover:bg-emerald-500/10 transition text-[11px] ${
+                        ownLevel ? 'ring-1 ring-amber-400/35 bg-amber-500/[0.04]' : ''
+                      }`}
+                    >
+                      {/* Barre de profondeur verte en arrière-plan */}
+                      <div
+                        className="absolute inset-y-0 right-0 bg-emerald-500/15 rounded-r pointer-events-none transition-all duration-300"
+                        style={{ width: `${entry.depthPercentage}%` }}
+                      />
+                      <span className="text-emerald-400 font-semibold relative z-10 group-hover:underline flex items-center gap-1">
+                        <span>{formatPrice(entry.price)}</span>
+                        {ownLevel && (
+                          <span
+                            className="px-1 rounded bg-amber-400/20 text-amber-300 border border-amber-400/40 text-[8px] font-bold leading-tight"
+                            title="Vous avez un ordre limite en attente à ce niveau"
+                          >
+                            VOUS
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-right text-slate-300 relative z-10">{formatQty(entry.quantity)}</span>
+                      <span className="text-right text-slate-400 text-[10px] relative z-10">{formatQty(entry.total)}</span>
+                    </div>
+                  );
+                })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Mes ordres limites en attente (annulables en 1 clic) */}
+      {allPendingOrders.length > 0 && (
+        <div className="mt-2.5 pt-2 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => setShowPendingDrawer((v) => !v)}
+            className="w-full flex items-center justify-between gap-2 text-left py-1 px-1.5 rounded-lg bg-amber-500/[0.07] hover:bg-amber-500/[0.12] border border-amber-400/25 transition-colors"
+          >
+            <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-amber-300">
+              <Clock className="w-3 h-3 shrink-0" />
+              <span>
+                {symbolPendingOrders.length > 0
+                  ? `Mes ordres ${assetInfo.shortName} (${assetInfo.displaySymbol}) · ${symbolPendingOrders.length}`
+                  : `Mes ordres en attente (${allPendingOrders.length})`}
+              </span>
+              {symbolPendingOrders.length > 0 && otherPendingCount > 0 && (
+                <span className="text-slate-400 font-normal">+{otherPendingCount} autre{otherPendingCount > 1 ? 's' : ''}</span>
+              )}
+            </span>
+            {showPendingDrawer ? (
+              <ChevronUp className="w-3 h-3 text-amber-300" />
+            ) : (
+              <ChevronDown className="w-3 h-3 text-amber-300" />
+            )}
+          </button>
+
+          {showPendingDrawer && (
+            <div className="mt-1.5 space-y-1 max-h-32 overflow-y-auto pr-0.5">
+              {drawerOrders.map((order) => {
+                const isBuy = order.side === 'BUY';
+                const busy = cancellingId === order.id;
+                return (
+                  <div
+                    key={order.id}
+                    className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-[#070B14]/85 border border-slate-800 text-[10px] font-mono"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className={`px-1 py-0.2 rounded font-bold shrink-0 ${
+                          isBuy ? 'bg-emerald-500/15 text-emerald-300' : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {isBuy ? 'BID' : 'ASK'}
+                      </span>
+                      {symbolPendingOrders.length === 0 && (
+                        <span className="text-white font-semibold truncate">{order.symbol}</span>
+                      )}
+                      <span className="text-amber-300 font-bold tabular-nums">
+                        ${formatPrice(Number(order.limitPrice))}
+                      </span>
+                      <span className="text-slate-400 truncate">× {Number(order.quantity).toFixed(4)}</span>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void cancelOrder(order)}
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/35 text-rose-300 disabled:opacity-50 font-semibold shrink-0 transition-colors"
+                      title={`Annuler cet ordre limite #${order.id}`}
+                    >
+                      {busy ? (
+                        <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                      ) : (
+                        <XCircle className="w-2.5 h-2.5" />
+                      )}
+                      <span>Annuler</span>
+                    </button>
                   </div>
-                ))}
+                );
+              })}
             </div>
           )}
         </div>

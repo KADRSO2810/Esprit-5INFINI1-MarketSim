@@ -27,7 +27,7 @@ export const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requir
         />
         <TradingSessionLoader
           title="MarketSim Quant Terminal"
-          subtitle="Vérification de la session sécurisée JWT..."
+          subtitle="Vérification de votre session sécurisée..."
         />
       </div>
     );

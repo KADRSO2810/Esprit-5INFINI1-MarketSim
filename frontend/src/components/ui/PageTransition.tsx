@@ -10,9 +10,9 @@ export const PageTransition: React.FC<{ children: React.ReactNode; className?: s
 
   return (
     <motion.div
-      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: prefersReduced ? 0.14 : 0.34, ease: EASE_INSTITUTIONAL }}
+      initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 16, scale: 0.992 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ duration: prefersReduced ? 0.14 : 0.38, ease: EASE_INSTITUTIONAL }}
       className={className}
     >
       {children}

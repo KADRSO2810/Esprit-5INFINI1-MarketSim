@@ -5,6 +5,7 @@ import com.marketsimulator.domain.Portfolio;
 import com.marketsimulator.domain.Position;
 import com.marketsimulator.domain.RiskLimit;
 import com.marketsimulator.domain.User;
+import com.marketsimulator.domain.WalletAssetCard;
 import com.marketsimulator.dto.*;
 import com.marketsimulator.exception.NoRecentPriceException;
 import com.marketsimulator.exception.ResourceNotFoundException;
@@ -13,6 +14,7 @@ import com.marketsimulator.repository.PortfolioRepository;
 import com.marketsimulator.repository.PositionRepository;
 import com.marketsimulator.repository.RiskLimitRepository;
 import com.marketsimulator.repository.UserRepository;
+import com.marketsimulator.repository.WalletAssetCardRepository;
 import com.marketsimulator.service.market.MarketDataIngestionService;
 import com.marketsimulator.util.SectorClassificationUtil;
 import lombok.RequiredArgsConstructor;
@@ -39,9 +41,14 @@ public class PreTradeRiskService {
     private final PortfolioRepository portfolioRepository;
     private final PositionRepository positionRepository;
     private final UserRepository userRepository;
+    private final WalletAssetCardRepository walletAssetCardRepository;
     @Lazy private final MarketDataIngestionService ingestionService;
     @Lazy private final PortfolioService portfolioService;
     @Lazy private final com.marketsimulator.service.multiasset.MultiAssetMarketService multiAssetMarketService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Lazy
+    private FinnhubCandleService finnhubCandleService;
 
     // =========================================================================
     // 1. Configuration des Limites de Risque (Consultation / Mise à jour)
@@ -79,6 +86,11 @@ public class PreTradeRiskService {
         limit.setMaxAssetExposurePct(dto.getMaxAssetExposurePct().setScale(2, RoundingMode.HALF_UP));
         limit.setMaxSectorExposurePct(dto.getMaxSectorExposurePct().setScale(2, RoundingMode.HALF_UP));
         limit.setMaxPortfolioExposurePct(dto.getMaxPortfolioExposurePct().setScale(2, RoundingMode.HALF_UP));
+        if (dto.getMaxEquityPct() != null) limit.setMaxEquityPct(dto.getMaxEquityPct().setScale(2, RoundingMode.HALF_UP));
+        if (dto.getMaxCryptoPct() != null) limit.setMaxCryptoPct(dto.getMaxCryptoPct().setScale(2, RoundingMode.HALF_UP));
+        if (dto.getMaxForexPct() != null) limit.setMaxForexPct(dto.getMaxForexPct().setScale(2, RoundingMode.HALF_UP));
+        if (dto.getMaxCommodityPct() != null) limit.setMaxCommodityPct(dto.getMaxCommodityPct().setScale(2, RoundingMode.HALF_UP));
+        if (dto.getMaxBondPct() != null) limit.setMaxBondPct(dto.getMaxBondPct().setScale(2, RoundingMode.HALF_UP));
 
         RiskLimit saved = riskLimitRepository.save(limit);
         log.info("[RISK LIMITS UPDATED] userId={} Risk/Trade={} AssetExp={} SectorExp={} PortExp={}",
@@ -121,7 +133,7 @@ public class PreTradeRiskService {
         BigDecimal existingAssetMv = BigDecimal.ZERO;
 
         for (Position pos : positions) {
-            BigDecimal posPrice = resolvePrice(pos.getSymbol(), null);
+            BigDecimal posPrice = resolveExistingPositionPrice(pos);
             BigDecimal mv = pos.getQuantity().multiply(posPrice);
             totalPositionMv = totalPositionMv.add(mv);
             if (pos.getSymbol().equalsIgnoreCase(symbol)) {
@@ -142,8 +154,15 @@ public class PreTradeRiskService {
                 ? riskBudget.divide(riskPerUnit, 6, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
 
+        AssetClass targetClass = resolveAssetClass(symbol);
+        BigDecimal cardAvailable = walletAssetCardRepository
+                .findByUserIdAndSessionIdAndAssetClass(userId, sId, targetClass)
+                .map(c -> c.getAllocatedCash() != null ? c.getAllocatedCash() : BigDecimal.ZERO)
+                .orElse(BigDecimal.ZERO);
+        BigDecimal fundingCash = cash.min(cardAvailable);
+
         BigDecimal maxQtyByCash = price.compareTo(BigDecimal.ZERO) > 0
-                ? cash.divide(price, 6, RoundingMode.HALF_DOWN)
+                ? fundingCash.divide(price, 6, RoundingMode.HALF_DOWN)
                 : BigDecimal.ZERO;
 
         BigDecimal maxAssetBudget = equity.multiply(limits.getMaxAssetExposurePct()).divide(BigDecimal.valueOf(100), 6, RoundingMode.HALF_UP);
@@ -156,8 +175,8 @@ public class PreTradeRiskService {
         suggestedQty = sanitizeQuantity(symbol, suggestedQty);
 
         String explanation = String.format(
-                "Budget de Risque: $%.2f (%.2f%% d'Equity $%.2f) | Risque Unitaire: $%.4f/action | Max par Risque: %.4f | Max par Liquidités: %.4f | Max par Limite Actif: %.4f",
-                riskBudget, riskPct, equity, riskPerUnit, maxQtyByRisk, maxQtyByCash, maxQtyByAsset
+                "Budget de Risque: $%.2f (%.2f%% d'Equity $%.2f) | Risque Unitaire: $%.4f/action | Max par Risque: %.4f | Max par Carte (%s $%.2f): %.4f | Max par Limite Actif: %.4f",
+                riskBudget, riskPct, equity, riskPerUnit, maxQtyByRisk, targetClass.getFrenchLabel(), cardAvailable, maxQtyByCash, maxQtyByAsset
         );
 
         return PositionSizingResponse.builder()
@@ -202,11 +221,32 @@ public class PreTradeRiskService {
         BigDecimal currentPortfolioExposure = BigDecimal.ZERO;
         BigDecimal currentAssetExposure = BigDecimal.ZERO;
         BigDecimal currentSectorExposure = BigDecimal.ZERO;
+        BigDecimal currentClassExposure = BigDecimal.ZERO;
         String targetSector = SectorClassificationUtil.getSector(symbol);
+        AssetClass targetClass = resolveAssetClass(symbol);
         Position existingPosition = null;
 
+        List<WalletAssetCard> userCards = walletAssetCardRepository.findByUserIdAndSessionIdOrderByIdAsc(userId, sId);
+        Optional<WalletAssetCard> targetCardOpt = userCards.stream()
+                .filter(c -> c.getAssetClass() == targetClass)
+                .findFirst();
+        BigDecimal allocatedTotal = userCards.stream()
+                .map(c -> c.getAllocatedCash() != null ? c.getAllocatedCash() : BigDecimal.ZERO)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal freeLiquidityCash = cash.subtract(allocatedTotal).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal cardBalance = targetCardOpt
+                .map(c -> c.getAllocatedCash() != null ? c.getAllocatedCash() : BigDecimal.ZERO)
+                .orElse(BigDecimal.ZERO)
+                .setScale(2, RoundingMode.HALF_UP);
+        String cardLabel = targetCardOpt
+                .map(WalletAssetCard::getCardLabel)
+                .orElse("Carte " + targetClass.getFrenchLabel());
+        BigDecimal cardAfter = "BUY".equals(side)
+                ? cardBalance.subtract(orderNotional).setScale(2, RoundingMode.HALF_UP)
+                : cardBalance;
+
         for (Position pos : positions) {
-            BigDecimal posPrice = resolvePrice(pos.getSymbol(), null);
+            BigDecimal posPrice = resolveExistingPositionPrice(pos);
             BigDecimal mv = pos.getQuantity().multiply(posPrice);
             currentPortfolioExposure = currentPortfolioExposure.add(mv);
 
@@ -216,6 +256,9 @@ public class PreTradeRiskService {
             }
             if (SectorClassificationUtil.getSector(pos.getSymbol()).equalsIgnoreCase(targetSector)) {
                 currentSectorExposure = currentSectorExposure.add(mv);
+            }
+            if (AssetClass.fromSymbol(pos.getSymbol()) == targetClass) {
+                currentClassExposure = currentClassExposure.add(mv);
             }
         }
 
@@ -280,7 +323,16 @@ public class PreTradeRiskService {
         List<String> reasons = new ArrayList<>();
 
         if ("BUY".equals(side)) {
-            // Rejets stricts
+            // Rejets stricts : paiement strict par la carte dédiée au type d'actif
+            if (targetCardOpt.isEmpty()) {
+                rejections.add(String.format(
+                        "Aucune carte « %s » active dans votre portefeuille. Créez-la dans Portefeuille → Mes Cartes et transférez-y au moins $%.2f depuis la Carte Liquidité (disponible : $%.2f).",
+                        targetClass.getFrenchLabel(), orderNotional, freeLiquidityCash));
+            } else if (cardAfter.compareTo(BigDecimal.ZERO) < 0) {
+                rejections.add(String.format(
+                        "Solde insuffisant sur la carte « %s » : disponible $%.2f, requis $%.2f (déficit de $%.2f). Carte Liquidité ($%.2f libres) non utilisable directement : alimentez d'abord cette carte.",
+                        cardLabel, cardBalance, orderNotional, cardAfter.abs(), freeLiquidityCash));
+            }
             if (cashAfter.compareTo(BigDecimal.ZERO) < 0) {
                 rejections.add(String.format("Liquidités insuffisantes : requis $%.2f, disponible $%.2f (déficit de $%.2f)",
                         orderNotional, cash, cashAfter.abs()));
@@ -296,6 +348,18 @@ public class PreTradeRiskService {
             if (newSectorExposurePct.compareTo(limits.getMaxSectorExposurePct()) > 0) {
                 rejections.add(String.format("Dépassement de la limite sectorielle (%s) : %.2f%% après transaction (limite maximale autorisée : %.2f%%)",
                         targetSector, newSectorExposurePct, limits.getMaxSectorExposurePct()));
+            }
+            BigDecimal classCapPct = switch (targetClass) {
+                case EQUITY -> limits.getMaxEquityPct();
+                case CRYPTO -> limits.getMaxCryptoPct();
+                case FOREX -> limits.getMaxForexPct();
+                case COMMODITY -> limits.getMaxCommodityPct();
+                case BOND -> limits.getMaxBondPct();
+            };
+            BigDecimal newClassExposurePct = toPercentage(currentClassExposure.add(orderNotional), equity);
+            if (classCapPct != null && newClassExposurePct.compareTo(classCapPct) > 0) {
+                rejections.add(String.format("Dépassement du plafond Gestion de Risque (%s) : %.2f%% après transaction (max autorisé : %.2f%%)",
+                        targetClass.getFrenchLabel(), newClassExposurePct, classCapPct));
             }
             if (riskPerTradePct != null && riskPerTradePct.compareTo(limits.getMaxRiskPerTradePct()) > 0) {
                 rejections.add(String.format("Risque par transaction excessif : perte potentielle de %.2f%% de l'equity (limite max configurée : %.2f%%)",
@@ -342,7 +406,7 @@ public class PreTradeRiskService {
         BigDecimal remainingAssetBudget = maxAssetBudget.subtract(currentAssetExposure).max(BigDecimal.ZERO);
         BigDecimal maxPortfolioBudget = equity.multiply(limits.getMaxPortfolioExposurePct()).divide(BigDecimal.valueOf(100), 2, RoundingMode.HALF_UP);
         BigDecimal remainingPortfolioBudget = maxPortfolioBudget.subtract(currentPortfolioExposure).max(BigDecimal.ZERO);
-        BigDecimal remainingExposure = remainingAssetBudget.min(remainingPortfolioBudget).min(cash).max(BigDecimal.ZERO);
+        BigDecimal remainingExposure = remainingAssetBudget.min(remainingPortfolioBudget).min(cash).min(cardBalance).max(BigDecimal.ZERO);
 
         // Quantité maximale suggérée
         BigDecimal suggestedMaxQty;
@@ -387,6 +451,11 @@ public class PreTradeRiskService {
                 .remainingAvailableExposure(remainingExposure.setScale(2, RoundingMode.HALF_UP))
                 .suggestedMaxQuantity(suggestedMaxQty)
                 .limits(limits)
+                .assetClass(targetClass.name())
+                .assetCardLabel(cardLabel)
+                .assetCardBalance(cardBalance)
+                .assetCardAfter(cardAfter)
+                .freeLiquidityCash(freeLiquidityCash)
                 .reasons(reasons)
                 .warnings(warnings)
                 .rejections(rejections)
@@ -421,6 +490,29 @@ public class PreTradeRiskService {
     // Helpers
     // =========================================================================
 
+    private AssetClass resolveAssetClass(String symbol) {
+        if (multiAssetMarketService != null) {
+            try {
+                AssetClass resolved = multiAssetMarketService.resolveAssetClass(symbol);
+                if (resolved != null) {
+                    return resolved;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return AssetClass.fromSymbol(symbol);
+    }
+
+    private BigDecimal resolveExistingPositionPrice(Position pos) {
+        try {
+            return resolvePrice(pos.getSymbol(), null);
+        } catch (NoRecentPriceException ex) {
+            if (pos.getAvgPrice() != null && pos.getAvgPrice().compareTo(BigDecimal.ZERO) > 0) {
+                return pos.getAvgPrice();
+            }
+            throw ex;
+        }
+    }
+
     private BigDecimal resolvePrice(String symbol, BigDecimal overridePrice) {
         if (overridePrice != null && overridePrice.compareTo(BigDecimal.ZERO) > 0) {
             return overridePrice;
@@ -438,6 +530,14 @@ public class PreTradeRiskService {
         var quote = ingestionService.getLatestQuote(symbol);
         if (quote != null && quote.getPrice() != null && quote.getPrice().compareTo(BigDecimal.ZERO) > 0) {
             return quote.getPrice();
+        }
+        if (finnhubCandleService != null) {
+            try {
+                var snap = finnhubCandleService.fetchRealtimeYahooQuote(symbol);
+                if (snap != null && snap.price() != null && snap.price().compareTo(BigDecimal.ZERO) > 0) {
+                    return snap.price();
+                }
+            } catch (Throwable ignored) {}
         }
         if (multiAssetMarketService != null) {
             try {
@@ -472,6 +572,11 @@ public class PreTradeRiskService {
                 .maxAssetExposurePct(limit.getMaxAssetExposurePct())
                 .maxSectorExposurePct(limit.getMaxSectorExposurePct())
                 .maxPortfolioExposurePct(limit.getMaxPortfolioExposurePct())
+                .maxEquityPct(limit.getMaxEquityPct() != null ? limit.getMaxEquityPct() : new BigDecimal("50.00"))
+                .maxCryptoPct(limit.getMaxCryptoPct() != null ? limit.getMaxCryptoPct() : new BigDecimal("20.00"))
+                .maxForexPct(limit.getMaxForexPct() != null ? limit.getMaxForexPct() : new BigDecimal("25.00"))
+                .maxCommodityPct(limit.getMaxCommodityPct() != null ? limit.getMaxCommodityPct() : new BigDecimal("25.00"))
+                .maxBondPct(limit.getMaxBondPct() != null ? limit.getMaxBondPct() : new BigDecimal("30.00"))
                 .build();
     }
 
@@ -481,6 +586,11 @@ public class PreTradeRiskService {
                 .maxAssetExposurePct(DEFAULT_MAX_ASSET_EXPOSURE_PCT)
                 .maxSectorExposurePct(DEFAULT_MAX_SECTOR_EXPOSURE_PCT)
                 .maxPortfolioExposurePct(DEFAULT_MAX_PORTFOLIO_EXPOSURE_PCT)
+                .maxEquityPct(new BigDecimal("50.00"))
+                .maxCryptoPct(new BigDecimal("20.00"))
+                .maxForexPct(new BigDecimal("25.00"))
+                .maxCommodityPct(new BigDecimal("25.00"))
+                .maxBondPct(new BigDecimal("30.00"))
                 .build();
     }
 }

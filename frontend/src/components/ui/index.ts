@@ -1,4 +1,5 @@
 export { ToastProvider, useToast } from './ToastContext';
+export { StatusAlert, AnimatedStatusGlyph, type StatusAlertVariant } from './StatusAlert';
 export { AssetLogo, parseAssetSymbol } from './AssetLogo';
 export type { AssetLogoSize } from './AssetLogo';
 export {
@@ -45,3 +46,5 @@ export { FinancialAtmosphereBackground } from './FinancialAtmosphereBackground';
 export { FinancialGlowCard, type GlowTheme } from './FinancialGlowCard';
 export { FinancialRadarScan } from './FinancialRadarScan';
 export { TradeCelebrationFX } from './TradeCelebrationFX';
+export { ThemeToggle } from './ThemeToggle';
+export { MathFormula, type MathFormulaProps } from './MathFormula';

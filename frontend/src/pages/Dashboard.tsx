@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, CSSProperties } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { getWatchlist, updateWatchlist, getLastQuotes } from '../api/market';
 import {
   getPortfolioSummary,
@@ -10,7 +10,9 @@ import {
   PositionItem,
   TradeItem,
   RiskMetrics,
+  OrderFill,
 } from '../api/trading';
+import { notifyPendingOrdersUpdated } from '../hooks/usePendingLimitOrders';
 import { useMarketWebSocket, LiveQuote } from '../hooks/useMarketWebSocket';
 import { AppShell } from '../components/layout/AppShell';
 import { TradingViewChart } from '../components/TradingViewChart';
@@ -46,7 +48,6 @@ import {
   Plus,
   SlidersHorizontal,
   Mic,
-  Database,
   Zap,
   Clock,
   Activity,
@@ -64,18 +65,10 @@ import {
 } from 'lucide-react';
 
 import { getUSMarketSession } from '../utils/marketHours';
+import { getAssetDisplay, matchesAssetQuery } from '../utils/assetCatalog';
 
 function isCrypto(symbol: string): boolean {
   return symbol.includes(':');
-}
-
-function shortLabel(symbol: string): string {
-  if (symbol.includes(':')) {
-    const pair = symbol.replace(/^[^:]+:/, '');
-    const match = pair.match(/^([A-Z]+?)(USDT|BUSD|BTC|ETH|BNB)$/);
-    return match ? `${match[1]}/${match[2]}` : pair;
-  }
-  return symbol;
 }
 
 interface TickerCardProps {
@@ -88,7 +81,7 @@ interface TickerCardProps {
   onSell: () => void;
 }
 
-const TickerCard: React.FC<TickerCardProps> = ({
+const TickerCard: React.FC<TickerCardProps> = React.memo(({
   symbol,
   quote,
   isSelected,
@@ -104,12 +97,12 @@ const TickerCard: React.FC<TickerCardProps> = ({
 
   const stateClass =
     quote?.flash === 'up'
-      ? 'bg-emerald-950/60 border-emerald-400 shadow-[0_0_20px_rgba(34,197,94,0.4)] animate-pulse-glow-bull scale-[1.01]'
+      ? 'bg-emerald-950/60 border-emerald-400 shadow-[0_0_16px_rgba(34,197,94,0.32)]'
       : quote?.flash === 'down'
-      ? 'bg-rose-950/60 border-rose-400 shadow-[0_0_20px_rgba(244,63,94,0.4)] animate-pulse-glow-bear scale-[1.01]'
+      ? 'bg-rose-950/60 border-rose-400 shadow-[0_0_16px_rgba(244,63,94,0.32)]'
       : isSelected
-      ? 'bg-[#142035] border-sky-400/80 shadow-[0_0_22px_rgba(56,189,248,0.35)] ring-1 ring-sky-400/50 scale-[1.02]'
-      : 'bg-[#101A2B]/90 border-subtle hover:border-sky-500/40 hover:bg-[#132035] hover:scale-[1.01] hover:shadow-lg';
+      ? 'bg-[#142035] border-sky-400/80 shadow-[0_0_18px_rgba(56,189,248,0.28)] ring-1 ring-sky-400/50'
+      : 'bg-[#101A2B]/95 border-subtle hover:border-sky-500/45 hover:bg-[#132035] hover:shadow-lg';
 
   const mini = sparkPoints.slice(-15);
   let spark: React.ReactNode = null;
@@ -157,30 +150,44 @@ const TickerCard: React.FC<TickerCardProps> = ({
   const priceFmt =
     price >= 1000
       ? price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-      : price.toFixed(price < 0.1 ? 4 : 2);
+      : price.toFixed(price < 2 ? 4 : price < 10 ? 3 : 2);
+  const displayChangePct =
+    quote?.change24hPct !== undefined && quote?.change24hPct !== null
+      ? quote.change24hPct
+      : quote?.changePercent !== undefined && quote?.changePercent !== 0
+        ? quote.changePercent
+        : 0;
+  const cardIsUp = displayChangePct >= 0;
 
+  const disp = getAssetDisplay(symbol);
   return (
     <div
-      className={`flex-shrink-0 w-48 border rounded-xl p-3 cursor-pointer transition-all duration-300 select-none ${stateClass}`}
+      className={`flex-shrink-0 w-52 border rounded-xl p-3 cursor-pointer transition-[border-color,background-color,box-shadow] duration-150 select-none ${stateClass}`}
     >
-      <div className="flex items-center justify-between mb-2" onClick={onClick}>
+      <div className="flex items-start justify-between gap-1.5 mb-2" onClick={onClick}>
         <div className="flex items-center gap-2 min-w-0">
           <AssetLogo symbol={symbol} size="md" />
-          <span
-            className={`text-xs font-bold font-mono truncate ${isSelected ? 'text-sky-300 drop-shadow-[0_0_8px_rgba(56,189,248,0.5)]' : 'text-white'}`}
-          >
-            {shortLabel(symbol)}
-          </span>
+          <div className="min-w-0">
+            <div
+              className={`text-xs font-bold truncate leading-tight ${isSelected ? 'text-sky-300' : 'text-white'}`}
+              title={`${disp.realName} (${disp.displaySymbol})`}
+            >
+              {disp.shortName}
+            </div>
+            <div className="text-[10px] font-mono text-slate-400 truncate">
+              {disp.displaySymbol}
+            </div>
+          </div>
         </div>
         {crypto ? (
           <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/25 flex items-center gap-1 shadow-sm">
-            <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-violet-400" />
             <Zap className="w-2.5 h-2.5 text-violet-300" />
             24/7
           </span>
         ) : symbol.includes('/') ? (
           <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 flex items-center gap-1 shadow-sm">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             FX 24/5
           </span>
         ) : ['TLT', 'IEF', 'SHY', 'BND', 'LQD', 'HYG', 'TIP'].includes(symbol) ? (
@@ -193,17 +200,17 @@ const TickerCard: React.FC<TickerCardProps> = ({
           </span>
         ) : marketSession.session === 'REGULAR' ? (
           <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 flex items-center gap-1 shadow-sm">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             NYSE
           </span>
         ) : marketSession.session === 'PRE_MARKET' ? (
           <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/25 flex items-center gap-1 shadow-sm" title="Cotations en continu sur le Pré-Marché américain">
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
             PRÉ-MARCHÉ
           </span>
         ) : marketSession.session === 'AFTER_HOURS' ? (
           <span className="text-[9px] font-mono font-semibold px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/25 flex items-center gap-1 shadow-sm" title="Cotations en continu sur le Post-Marché américain">
-            <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse" />
+            <span className="w-1.5 h-1.5 rounded-full bg-violet-400" />
             AFTER-HOURS
           </span>
         ) : (
@@ -220,17 +227,15 @@ const TickerCard: React.FC<TickerCardProps> = ({
             <div className="text-sm font-bold font-mono tabular-nums text-white">${priceFmt}</div>
             <div
               className={`text-[10px] font-mono tabular-nums font-semibold flex items-center gap-0.5 ${
-                isUp ? 'text-emerald-400 drop-shadow-[0_0_6px_rgba(34,197,94,0.4)]' : 'text-rose-400 drop-shadow-[0_0_6px_rgba(244,63,94,0.4)]'
+                cardIsUp ? 'text-emerald-400' : 'text-rose-400'
               }`}
             >
-              {isUp ? (
+              {cardIsUp ? (
                 <TrendingUp className="w-2.5 h-2.5" />
               ) : (
                 <TrendingDown className="w-2.5 h-2.5" />
               )}
-              {quote!.changePercent !== undefined && quote!.changePercent !== 0
-                ? `${quote!.changePercent >= 0 ? '+' : ''}${quote!.changePercent.toFixed(2)}%`
-                : '0.00%'}
+              {`${displayChangePct >= 0 ? '+' : ''}${displayChangePct.toFixed(2)}%`}
             </div>
           </>
         ) : (
@@ -251,7 +256,7 @@ const TickerCard: React.FC<TickerCardProps> = ({
             onBuy();
           }}
           disabled={!hasData}
-          className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 hover:shadow-[0_0_12px_rgba(34,197,94,0.4)] active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+          className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 hover:bg-emerald-500 hover:text-slate-950 active:scale-[0.97] disabled:opacity-30 disabled:cursor-not-allowed transition-colors duration-150"
         >
           <ShoppingCart className="w-2.5 h-2.5" /> Buy
         </button>
@@ -261,23 +266,25 @@ const TickerCard: React.FC<TickerCardProps> = ({
             onSell();
           }}
           disabled={!hasData}
-          className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[10px] font-bold bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500 hover:text-white hover:shadow-[0_0_12px_rgba(244,63,94,0.4)] active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed transition-all"
+          className="flex-1 flex items-center justify-center gap-1 py-1 rounded-lg text-[10px] font-bold bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500 hover:text-white active:scale-[0.97] disabled:opacity-30 disabled:cursor-not-allowed transition-colors duration-150"
         >
           <Minus className="w-2.5 h-2.5" /> Sell
         </button>
       </div>
     </div>
   );
-};
+});
 
 export const Dashboard: React.FC = () => {
   const scrollRef = useRef<HTMLDivElement>(null);
   const toast = useToast();
   const { revealKey, markDashboardReady } = useAuthTransition();
+  const [searchParams] = useSearchParams();
+  const querySymbol = searchParams.get('symbol')?.trim().toUpperCase() || '';
 
   const [watchlist, setWatchlist] = useState<string[]>([]);
   const [watchlistLoading, setWatchlistLoading] = useState(true);
-  const [selectedSymbol, setSelectedSymbol] = useState<string>('BINANCE:BTCUSDT');
+  const [selectedSymbol, setSelectedSymbol] = useState<string>(querySymbol || 'BINANCE:BTCUSDT');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [showEditor, setShowEditor] = useState<boolean>(false);
   const [newSymbolInput, setNewSymbolInput] = useState<string>('');
@@ -372,8 +379,10 @@ export const Dashboard: React.FC = () => {
       try {
         const [symbols, lastQuotes] = await Promise.all([getWatchlist(), getLastQuotes()]);
         setWatchlist(symbols);
-        const firstCrypto = symbols.find(isCrypto);
-        setSelectedSymbol(firstCrypto ?? symbols[0] ?? 'BINANCE:BTCUSDT');
+        const preferred = symbols.includes('BINANCE:BTCUSDT')
+          ? 'BINANCE:BTCUSDT'
+          : symbols.find(isCrypto);
+        setSelectedSymbol(querySymbol || preferred || symbols[0] || 'BINANCE:BTCUSDT');
         initializeQuotes(lastQuotes);
       } catch (e) {
         console.error(e);
@@ -382,7 +391,7 @@ export const Dashboard: React.FC = () => {
       }
     };
     init();
-  }, [initializeQuotes]);
+  }, [initializeQuotes, querySymbol]);
 
   useEffect(() => {
     refreshPortfolio();
@@ -413,11 +422,7 @@ export const Dashboard: React.FC = () => {
   }, []);
 
   const filteredWatchlist = searchQuery.trim()
-    ? watchlist.filter(
-        (s) =>
-          s.toLowerCase().includes(searchQuery.toLowerCase()) ||
-          shortLabel(s).toLowerCase().includes(searchQuery.toLowerCase())
-      )
+    ? watchlist.filter((s) => matchesAssetQuery(s, searchQuery))
     : watchlist;
 
   const scroll = (dir: 'left' | 'right') => {
@@ -448,7 +453,7 @@ export const Dashboard: React.FC = () => {
     try {
       const updated = await updateWatchlist(watchlist);
       setWatchlist(updated);
-      toast.success('Watchlist synchronisée', `${updated.length} actifs actifs sur le flux STOMP.`);
+      toast.success('Watchlist synchronisée', `${updated.length} actifs actifs sur le flux temps réel.`);
       setShowEditor(false);
     } catch {
       toast.error('Échec de mise à jour', 'Impossible de mettre à jour la watchlist.');
@@ -475,10 +480,19 @@ export const Dashboard: React.FC = () => {
     });
   };
 
-  const handleOrderFilled = (customMsg?: string) => {
+  const handleOrderFilled = (customMsg?: string, fill?: OrderFill) => {
+    if (fill?.status === 'PENDING') {
+      notifyPendingOrdersUpdated();
+      setTimeout(() => {
+        refreshPortfolio();
+        refreshRisk();
+      }, 300);
+      return;
+    }
+    const filledInfo = getAssetDisplay(fill?.symbol || selectedSymbol);
     setCelebration({
       show: true,
-      msg: customMsg || `Ordre exécuté au marché sur ${selectedSymbol}`,
+      msg: customMsg || `Ordre exécuté au marché sur ${filledInfo.realName} (${filledInfo.displaySymbol})`,
     });
     setTimeout(() => {
       refreshPortfolio();
@@ -505,7 +519,7 @@ export const Dashboard: React.FC = () => {
     <AppShell
       section="Overview & Trading"
       title="Terminal Live"
-      badge="STOMP · Paper Desk"
+      badge="Temps Réel · Paper Desk"
       wsStatus={{
         connected: isConnected,
         label: isConnected ? `LIVE · ${tickCount} ticks` : 'OFFLINE',
@@ -517,9 +531,9 @@ export const Dashboard: React.FC = () => {
           <input
             type="text"
             value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value.toUpperCase())}
-            placeholder="Filtrer un actif (BTC, AAPL)…"
-            className="w-full bg-[#101A2B] border border-subtle text-xs text-slate-100 placeholder-slate-500 pl-8 pr-8 py-1.5 rounded-lg focus:outline-none focus:border-sky-400 font-mono uppercase transition"
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Filtrer un actif (Bitcoin, Apple, BTC, AAPL)…"
+            className="w-full bg-[#101A2B] border border-subtle text-xs text-slate-100 placeholder-slate-500 pl-8 pr-8 py-1.5 rounded-lg focus:outline-none focus:border-sky-400 transition"
           />
           {searchQuery && (
             <button
@@ -566,8 +580,8 @@ export const Dashboard: React.FC = () => {
         initialTakeProfit={orderModal?.takeProfit ?? null}
         lastPrice={orderModal?.price ?? quotes[orderModal?.symbol ?? selectedSymbol]?.price ?? null}
         onClose={() => setOrderModal(null)}
-        onFilled={() => {
-          handleOrderFilled();
+        onFilled={(fill) => {
+          handleOrderFilled(undefined, fill);
         }}
       />
 
@@ -628,13 +642,16 @@ export const Dashboard: React.FC = () => {
             </form>
 
             <div className="flex flex-wrap gap-1.5 flex-1">
-              {watchlist.map((sym) => (
+              {watchlist.map((sym) => {
+                const info = getAssetDisplay(sym);
+                return (
                 <span
                   key={sym}
-                  className="inline-flex items-center gap-1.5 text-[11px] font-mono font-medium px-2.5 py-1 rounded-md border bg-[#070B14] border-subtle text-slate-300"
+                  className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-md border bg-[#070B14] border-subtle text-slate-300"
                 >
                   <AssetLogo symbol={sym} size="xs" />
-                  {sym}
+                  <span className="font-semibold text-white">{info.shortName}</span>
+                  <span className="font-mono text-[10px] text-slate-400">{info.displaySymbol}</span>
                   <button
                     onClick={() => handleRemove(sym)}
                     className="text-slate-500 hover:text-rose-400 transition"
@@ -642,7 +659,8 @@ export const Dashboard: React.FC = () => {
                     <X className="w-3 h-3" />
                   </button>
                 </span>
-              ))}
+                );
+              })}
             </div>
 
             <button
@@ -891,19 +909,25 @@ export const Dashboard: React.FC = () => {
             </div>
 
             {/* Selected Asset Execution Card */}
-            {(rightPanelTab === 'COMBINED' || rightPanelTab === 'TICKET') && (
+            {(rightPanelTab === 'COMBINED' || rightPanelTab === 'TICKET') && (() => {
+              const selInfo = getAssetDisplay(selectedSymbol);
+              return (
               <div className="workstation-panel rounded-xl p-4">
                 <div className="flex items-start justify-between gap-2 pb-3 border-b border-subtle">
-                  <div className="flex items-center gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
                     <AssetLogo symbol={selectedSymbol} size="lg" />
-                    <div>
+                    <div className="min-w-0">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-sky-400">
-                        Ticket d'exécution
+                        Ticket d&apos;exécution
                       </span>
-                      <div className="text-lg font-bold font-mono text-white mt-0.5 leading-tight">
-                        {shortLabel(selectedSymbol)}
+                      <div className="text-base font-bold text-white mt-0.5 leading-tight truncate">
+                        {selInfo.realName}
                       </div>
-                      <div className="text-[11px] font-mono text-slate-500">{selectedSymbol}</div>
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                        <span className="text-sky-300 font-semibold">{selInfo.displaySymbol}</span>
+                        <span>·</span>
+                        <span>{selInfo.categoryLabel}</span>
+                      </div>
                     </div>
                   </div>
                   {isCrypto(selectedSymbol) ? (
@@ -925,6 +949,10 @@ export const Dashboard: React.FC = () => {
                       <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse" />
                       POST-MARCHÉ
                     </span>
+                  ) : marketSession.holidayName ? (
+                    <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-1 rounded-md bg-amber-500/10 text-amber-300 border border-amber-500/25" title={marketSession.description}>
+                      <Clock className="w-3 h-3" /> Férié · {marketSession.holidayName}
+                    </span>
                   ) : (
                     <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-1 rounded-md bg-[#070B14] text-amber-300 border border-amber-500/25">
                       <Clock className="w-3 h-3" /> 15h30 Paris
@@ -933,32 +961,42 @@ export const Dashboard: React.FC = () => {
                 </div>
 
                 {quotes[selectedSymbol] ? (
-                  <div className="py-3 grid grid-cols-2 gap-y-2 text-xs font-mono tabular-nums">
-                    <span className="text-slate-400">Dernier cours</span>
-                    <span className="text-right font-bold">
-                      <AnimatedPriceIndicator
-                        value={quotes[selectedSymbol]!.price}
-                        showTrendBadge
-                        formatValue={(val) => `$${val.toFixed(4)}`}
-                        className="text-white"
-                      />
-                    </span>
-                    <span className="text-slate-400">Variation</span>
-                    <span
-                      className={`text-right font-semibold ${
-                        (quotes[selectedSymbol]?.change ?? 0) >= 0
-                          ? 'text-emerald-400'
-                          : 'text-rose-400'
-                      }`}
-                    >
-                      {(quotes[selectedSymbol]?.changePercent ?? 0) >= 0 ? '+' : ''}
-                      {quotes[selectedSymbol]?.changePercent?.toFixed(2) ?? '0.00'}%
-                    </span>
-                    <span className="text-slate-400">Horodatage</span>
-                    <span className="text-right text-slate-300">
-                      {new Date(quotes[selectedSymbol]!.ts).toLocaleTimeString('fr-FR')}
-                    </span>
-                  </div>
+                  (() => {
+                    const selQuote = quotes[selectedSymbol]!;
+                    const selChgPct =
+                      selQuote.change24hPct !== undefined && selQuote.change24hPct !== null
+                        ? selQuote.change24hPct
+                        : selQuote.changePercent ?? 0;
+                    const selDate = new Date(selQuote.ts);
+                    const isSameDay = selDate.toDateString() === new Date().toDateString();
+                    const tsFormatted = isSameDay
+                      ? selDate.toLocaleTimeString('fr-FR')
+                      : `${selDate.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })} ${selDate.toLocaleTimeString('fr-FR')}`;
+                    return (
+                      <div className="py-3 grid grid-cols-2 gap-y-2 text-xs font-mono tabular-nums">
+                        <span className="text-slate-400">Dernier cours</span>
+                        <span className="text-right font-bold">
+                          <AnimatedPriceIndicator
+                            value={selQuote.price}
+                            showTrendBadge
+                            formatValue={(val) => `$${val.toFixed(val < 2 ? 4 : val < 10 ? 3 : 2)}`}
+                            className="text-white"
+                          />
+                        </span>
+                        <span className="text-slate-400">Variation</span>
+                        <span
+                          className={`text-right font-semibold ${
+                            selChgPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {selChgPct >= 0 ? '+' : ''}
+                          {selChgPct.toFixed(2)}%
+                        </span>
+                        <span className="text-slate-400">Horodatage</span>
+                        <span className="text-right text-slate-300">{tsFormatted}</span>
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="py-4 text-center text-xs font-mono text-slate-500">
                     En attente du prochain tick marché…
@@ -969,14 +1007,14 @@ export const Dashboard: React.FC = () => {
                   <button
                     onClick={() => openOrder(selectedSymbol, 'BUY')}
                     disabled={!quotes[selectedSymbol]}
-                    className="py-2.5 rounded-xl text-xs font-bold btn-bullish text-slate-950 disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
+                    className="py-2.5 rounded-xl text-xs font-bold btn-bullish text-slate-950 disabled:opacity-30 disabled:cursor-not-allowed active:scale-[0.98]"
                   >
                     BUY MARKET
                   </button>
                   <button
                     onClick={() => openOrder(selectedSymbol, 'SELL')}
                     disabled={!quotes[selectedSymbol]}
-                    className="py-2.5 rounded-xl text-xs font-bold btn-bearish text-white disabled:opacity-30 disabled:cursor-not-allowed transition-all active:scale-[0.98]"
+                    className="py-2.5 rounded-xl text-xs font-bold btn-bearish text-white disabled:opacity-30 disabled:cursor-not-allowed active:scale-[0.98]"
                   >
                     SELL MARKET
                   </button>
@@ -998,7 +1036,8 @@ export const Dashboard: React.FC = () => {
                   </Link>
                 </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* Carnet d'Ordres Level 2 (OrderBookWidget) */}
             {(rightPanelTab === 'COMBINED' || rightPanelTab === 'ORDERBOOK') && (
@@ -1021,7 +1060,7 @@ export const Dashboard: React.FC = () => {
                 <span className="text-xs font-semibold text-white uppercase tracking-wider">
                   Modules IA & Quant
                 </span>
-                <span className="text-[10px] font-mono text-violet-300">FastAPI :8090</span>
+                <span className="text-[10px] font-mono text-violet-300">IA Temps Réel</span>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -1072,22 +1111,6 @@ export const Dashboard: React.FC = () => {
                   );
                 })}
               </div>
-            </div>
-
-            {/* MariaDB Ingestion Telemetry */}
-            <div className="workstation-panel rounded-xl p-4 text-xs">
-              <div className="flex items-center justify-between mb-2">
-                <span className="flex items-center gap-2 font-semibold text-slate-200">
-                  <Database className="w-3.5 h-3.5 text-emerald-400" />
-                  Pipeline MariaDB
-                </span>
-                <span className="text-[10px] font-mono text-emerald-400">ACTIF</span>
-              </div>
-              <p className="text-[11px] text-slate-400 leading-relaxed">
-                Ticks bufférisés avec flush batch toutes les{' '}
-                <span className="text-slate-200 font-mono">2s</span> dans{' '}
-                <code className="text-sky-300 font-mono">market_quotes</code>.
-              </p>
             </div>
           </div>
         </section>

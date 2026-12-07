@@ -1,5 +1,6 @@
 package com.marketsimulator.service.market;
 
+import com.marketsimulator.domain.AssetClass;
 import com.marketsimulator.domain.MarketAsset;
 import com.marketsimulator.domain.MarketQuote;
 import com.marketsimulator.dto.MarketQuoteDto;
@@ -100,14 +101,16 @@ public class MarketDataIngestionService {
     }
 
     public void handleIncomingQuote(MarketQuoteDto quoteDto) {
+        if (quoteDto == null || quoteDto.getSymbol() == null || quoteDto.getPrice() == null) return;
         String symbol = quoteDto.getSymbol().toUpperCase();
+        MarketQuoteDto enriched = enrichChangeMetrics(symbol, quoteDto);
 
         // 1. Mémorisation du dernier prix en cache mémoire pour accès instantané
-        latestQuotes.put(symbol, quoteDto);
+        latestQuotes.put(symbol, enriched);
 
         // 2. Rebroadcast temps réel via WebSocket STOMP vers les clients connectés
         try {
-            messagingTemplate.convertAndSend("/topic/quotes", quoteDto);
+            messagingTemplate.convertAndSend("/topic/quotes", enriched);
         } catch (Exception ex) {
             log.error("[STOMP] Échec d'envoi du quote pour {} : {}", symbol, ex.getMessage());
         }
@@ -115,18 +118,61 @@ public class MarketDataIngestionService {
         // 3. Ajout au tampon pour écriture batchée dans MariaDB
         MarketQuote entity = MarketQuote.builder()
                 .symbol(symbol)
-                .price(quoteDto.getPrice())
-                .ts(quoteDto.getTs())
-                .source(quoteDto.getSource())
+                .price(enriched.getPrice())
+                .ts(enriched.getTs())
+                .source(enriched.getSource())
                 .build();
         persistenceBuffer.add(entity);
 
         // 4. Évaluation temps réel des niveaux Stop-Loss et Take-Profit
         try {
-            slTpService.evaluateQuote(symbol, quoteDto.getPrice(), quoteDto.getTs());
+            slTpService.evaluateQuote(symbol, enriched.getPrice(), enriched.getTs());
         } catch (Exception ex) {
             log.error("[SL/TP EVAL] Erreur d'évaluation pour {} : {}", symbol, ex.getMessage());
         }
+    }
+
+    /** Met à jour le cache mémoire et diffuse via STOMP sans saturer la table historique. */
+    public void broadcastQuoteOnly(MarketQuoteDto quoteDto) {
+        if (quoteDto == null || quoteDto.getSymbol() == null || quoteDto.getPrice() == null) return;
+        String symbol = quoteDto.getSymbol().toUpperCase();
+        MarketQuoteDto enriched = enrichChangeMetrics(symbol, quoteDto);
+        latestQuotes.put(symbol, enriched);
+        try {
+            messagingTemplate.convertAndSend("/topic/quotes", enriched);
+        } catch (Exception ex) {
+            log.debug("[STOMP] Diffusion ignorée pour {} : {}", symbol, ex.getMessage());
+        }
+    }
+
+    private MarketQuoteDto enrichChangeMetrics(String symbol, MarketQuoteDto incoming) {
+        MarketQuoteDto existing = latestQuotes.get(symbol);
+        java.math.BigDecimal prevClose = incoming.getPreviousClose() != null
+                ? incoming.getPreviousClose()
+                : (existing != null ? existing.getPreviousClose() : null);
+        java.math.BigDecimal chgPct = incoming.getChange24hPct();
+
+        if (chgPct == null && prevClose != null
+                && prevClose.compareTo(java.math.BigDecimal.ZERO) > 0
+                && incoming.getPrice() != null) {
+            chgPct = incoming.getPrice().subtract(prevClose)
+                    .divide(prevClose, 6, java.math.RoundingMode.HALF_UP)
+                    .multiply(java.math.BigDecimal.valueOf(100));
+        } else if (chgPct == null && existing != null) {
+            chgPct = existing.getChange24hPct();
+        }
+
+        if (prevClose == incoming.getPreviousClose() && chgPct == incoming.getChange24hPct()) {
+            return incoming;
+        }
+        return MarketQuoteDto.builder()
+                .symbol(incoming.getSymbol())
+                .price(incoming.getPrice())
+                .previousClose(prevClose)
+                .change24hPct(chgPct)
+                .ts(incoming.getTs())
+                .source(incoming.getSource())
+                .build();
     }
 
     @Scheduled(fixedDelayString = "${app.market.batch-interval-ms:2000}")
@@ -156,6 +202,12 @@ public class MarketDataIngestionService {
         if (symbol == null || symbol.isBlank()) return null;
         String sym = symbol.trim().toUpperCase();
         MarketQuoteDto quote = latestQuotes.get(sym);
+        if (quote == null && sym.contains(":")) {
+            quote = latestQuotes.get(sym.substring(sym.indexOf(':') + 1));
+        }
+        if (quote == null && !sym.contains(":") && (sym.endsWith("USDT") || sym.endsWith("BUSD"))) {
+            quote = latestQuotes.get("BINANCE:" + sym);
+        }
         if (quote == null && quoteRepository != null) {
             try {
                 quote = quoteRepository.findFirstBySymbolOrderByTsDesc(sym)
@@ -249,17 +301,54 @@ public class MarketDataIngestionService {
     }
 
     private void ensureAssetExists(String symbol) {
-        if (!assetRepository.existsBySymbol(symbol)) {
-            MarketAsset asset = MarketAsset.builder()
-                    .symbol(symbol)
-                    .name(symbol + " Stock")
-                    .exchange("US")
-                    .currency("USD")
-                    .build();
-            try {
-                assetRepository.save(asset);
-            } catch (Exception ignored) {
-            }
+        if (symbol == null || symbol.isBlank() || assetRepository.existsBySymbol(symbol)) {
+            return;
         }
+        try {
+            assetRepository.save(buildMarketAsset(symbol));
+        } catch (Exception ignored) {
+        }
+    }
+
+    private MarketAsset buildMarketAsset(String symbol) {
+        String clean = symbol.trim();
+        String upper = clean.toUpperCase();
+        AssetClass assetClass = AssetClass.fromSymbol(upper);
+
+        String nameSuffix = switch (assetClass) {
+            case CRYPTO -> " Crypto";
+            case FOREX -> " FX";
+            case BOND -> " Bond";
+            case COMMODITY -> " Commodity";
+            case EQUITY -> " Stock";
+        };
+        String exchange = switch (assetClass) {
+            case CRYPTO -> "BINANCE";
+            case FOREX -> "FX";
+            case COMMODITY -> "COMEX";
+            case BOND, EQUITY -> "US";
+        };
+        String quoteCurrency = (assetClass == AssetClass.CRYPTO && upper.endsWith("USDT")) ? "USDT"
+                : (assetClass == AssetClass.CRYPTO && upper.endsWith("BUSD")) ? "BUSD"
+                : "USD";
+        int pricePrecision = (assetClass == AssetClass.CRYPTO || assetClass == AssetClass.FOREX) ? 4 : 2;
+        String dataSource = switch (assetClass) {
+            case CRYPTO -> "BINANCE";
+            case FOREX -> "ECB_FRANKFURTER";
+            case BOND -> "TREASURY_SIM";
+            case COMMODITY -> "COMMODITY_SIM";
+            case EQUITY -> "FINNHUB";
+        };
+
+        return MarketAsset.builder()
+                .symbol(clean)
+                .name(clean + nameSuffix)
+                .exchange(exchange)
+                .currency("USD")
+                .assetClass(assetClass)
+                .quoteCurrency(quoteCurrency)
+                .pricePrecision(pricePrecision)
+                .dataSource(dataSource)
+                .build();
     }
 }

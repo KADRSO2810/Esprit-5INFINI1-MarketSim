@@ -67,7 +67,7 @@ public class RiskService {
 
     // ── Risk metrics ──────────────────────────────────────────────────────────
 
-    @Transactional(readOnly = true)
+    @Transactional
     public RiskMetricsDto computeRiskMetrics(Long userId) {
         Portfolio portfolio = portfolioService.ensurePortfolio(userId);
         List<Position> positions = positionRepository.findByPortfolioId(portfolio.getId());

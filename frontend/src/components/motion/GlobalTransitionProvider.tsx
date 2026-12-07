@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { useLocation } from 'react-router-dom';
 import { QuantOrbitalLoader, QuantOrbitalTone } from './QuantOrbitalLoader';
 import { EASE_INSTITUTIONAL } from './presets';
-import { Activity, BarChart3, Bot, Newspaper, ShieldAlert, Globe, FileSpreadsheet, ShieldCheck, GraduationCap } from 'lucide-react';
+import { Activity, BarChart3, Bot, BookOpen, Newspaper, ShieldAlert, Globe, FileSpreadsheet, ShieldCheck, GraduationCap } from 'lucide-react';
 
 interface SectionMeta {
   label: string;
@@ -29,7 +29,7 @@ const ROUTE_META: Array<{ match: (p: string) => boolean; meta: SectionMeta }> = 
     meta: {
       label: 'Strategy Lab & Auto-Agents',
       section: 'Algorithmic Execution',
-      subtitle: 'Synchronisation des stratégies et signaux STOMP...',
+      subtitle: 'Synchronisation des stratégies et signaux en direct...',
       tone: 'violet',
       icon: Bot,
     },
@@ -42,6 +42,16 @@ const ROUTE_META: Array<{ match: (p: string) => boolean; meta: SectionMeta }> = 
       subtitle: 'Ouverture du flux d’actualités et moteur FinBERT...',
       tone: 'violet',
       icon: Newspaper,
+    },
+  },
+  {
+    match: (p) => p.startsWith('/app/journal'),
+    meta: {
+      label: 'La Gazette des Marchés',
+      section: 'Presse Financière Quotidienne',
+      subtitle: 'Mise sous presse de l’édition quotidienne (Bourses, Devises, Politique & Télégraphe X)...',
+      tone: 'amber',
+      icon: BookOpen,
     },
   },
   {

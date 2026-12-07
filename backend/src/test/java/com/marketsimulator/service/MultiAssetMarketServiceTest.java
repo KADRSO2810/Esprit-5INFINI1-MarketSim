@@ -75,13 +75,31 @@ class MultiAssetMarketServiceTest {
         assertThat(AssetClass.fromSymbol("AAPL")).isEqualTo(AssetClass.EQUITY);
         assertThat(AssetClass.fromSymbol("MSFT")).isEqualTo(AssetClass.EQUITY);
         assertThat(AssetClass.fromSymbol("BINANCE:BTCUSDT")).isEqualTo(AssetClass.CRYPTO);
+        assertThat(AssetClass.fromSymbol("BINANCE:AVAXUSDT")).isEqualTo(AssetClass.CRYPTO);
         assertThat(AssetClass.fromSymbol("ETHUSDT")).isEqualTo(AssetClass.CRYPTO);
+        assertThat(AssetClass.fromSymbol("AVAX")).isEqualTo(AssetClass.CRYPTO);
         assertThat(AssetClass.fromSymbol("EUR/USD")).isEqualTo(AssetClass.FOREX);
         assertThat(AssetClass.fromSymbol("USD/JPY")).isEqualTo(AssetClass.FOREX);
         assertThat(AssetClass.fromSymbol("TLT")).isEqualTo(AssetClass.BOND);
         assertThat(AssetClass.fromSymbol("IEF")).isEqualTo(AssetClass.BOND);
         assertThat(AssetClass.fromSymbol("GLD")).isEqualTo(AssetClass.COMMODITY);
         assertThat(AssetClass.fromSymbol("USO")).isEqualTo(AssetClass.COMMODITY);
+    }
+
+    @Test
+    @DisplayName("Devrait classifier BINANCE:AVAXUSDT en CRYPTO même si market_assets contient un défaut EQUITY")
+    void resolveAssetClass_overridesStaleEquityRowForCryptoSymbols() {
+        MarketAsset staleAvaxRow = MarketAsset.builder()
+                .symbol("BINANCE:AVAXUSDT")
+                .name("BINANCE:AVAXUSDT Stock")
+                .exchange("US")
+                .assetClass(AssetClass.EQUITY)
+                .build();
+        when(assetRepository.findBySymbol("BINANCE:AVAXUSDT")).thenReturn(Optional.of(staleAvaxRow));
+
+        assertThat(multiAssetService.resolveAssetClass("BINANCE:AVAXUSDT")).isEqualTo(AssetClass.CRYPTO);
+        assertThat(multiAssetService.resolveAssetClass("binance:avaxusdt")).isEqualTo(AssetClass.CRYPTO);
+        assertThat(multiAssetService.getInstrumentDetails("BINANCE:AVAXUSDT").getAssetClass()).isEqualTo(AssetClass.CRYPTO);
     }
 
     @Test

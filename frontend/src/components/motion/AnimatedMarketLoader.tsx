@@ -29,7 +29,7 @@ const MODE_DEFAULTS: Record<
 > = {
   candlestick: {
     title: 'Synchronisation du terminal marché…',
-    subtitle: 'Flux temps réel STOMP & carnet d’ordres',
+    subtitle: 'Flux temps réel & carnet d’ordres',
     badge: 'MARKET STREAM',
     accentText: 'text-sky-300',
     accentBorder: 'border-sky-500/30',

@@ -26,4 +26,8 @@ public class UserLearningProfileDto {
     private int totalQuizzesCount;
     private BigDecimal overallProgressPct;
     private String userTitle; // e.g. "Trader Débutant", "Analyste Confirmé", "Expert Financier Senior"
+    private BigDecimal totalCashRewardsUsd;
+    private int totalXpRewards;
+    private List<String> activeVipPrivileges;
+    private List<CertificationRewardDtos.CertificationRewardDto> rewards;
 }

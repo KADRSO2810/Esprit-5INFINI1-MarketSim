@@ -1,3 +1,13 @@
+export interface SignalFactor {
+  key: 'INTRADAY' | 'TREND' | 'RSI' | 'TP_BACKTEST' | 'VOLATILITY_RR' | 'NEWS_FLOW' | string;
+  label: string;
+  measuredValue: string;
+  score: number;
+  weightPct: number;
+  impact: 'FAVORABLE' | 'NEUTRE' | 'PRUDENCE' | string;
+  explanation: string;
+}
+
 export interface DailyTopPick {
   rank: number;
   symbol: string;
@@ -20,6 +30,14 @@ export interface DailyTopPick {
   isBestSignalOfDay?: boolean;
   guaranteedTpRate?: number;
   riskRewardRatio?: number;
+  setupType?: string;
+  expectancyPct?: number;
+  rsi14?: number;
+  atrPct?: number;
+  empiricalTpHitRate?: number;
+  backtestSampleSize?: number;
+  factors?: SignalFactor[];
+  riskWarnings?: string[];
 }
 
 export interface ExpertSignal {
@@ -57,6 +75,15 @@ export interface ExpertSignal {
   isWeekend247?: boolean;
   isDailyTopPick?: boolean;
   dailyTopRank?: number;
+  setupType?: string;
+  expectancyPct?: number;
+  rsi14?: number;
+  atrPct?: number;
+  empiricalTpHitRate?: number;
+  backtestSampleSize?: number;
+  selectionRationale?: string;
+  factors?: SignalFactor[];
+  riskWarnings?: string[];
   createdAt?: string;
   validUntil?: string;
 }
@@ -81,7 +108,7 @@ export interface MarketHealth {
 }
 
 export interface ScanSignalsRequest {
-  assetFilter: 'ALL' | 'TOP' | 'GOLD' | 'COMMODITIES' | 'STOCKS' | 'CRYPTO';
+  assetFilter: 'ALL' | 'TOP' | 'GOLD' | 'COMMODITIES' | 'STOCKS' | 'BONDS' | 'FOREX' | 'CRYPTO';
   forceSimulatedScan: boolean;
   minRiskReward: number;
 }

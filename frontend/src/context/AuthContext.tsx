@@ -53,6 +53,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const logout = () => {
     localStorage.removeItem('token');
+    try {
+      Object.keys(sessionStorage)
+        .filter((k) => k.startsWith('ms_notif_'))
+        .forEach((k) => sessionStorage.removeItem(k));
+    } catch {
+      // ignore storage errors
+    }
     setToken(null);
     setUser(null);
   };

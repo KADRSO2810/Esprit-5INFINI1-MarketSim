@@ -50,6 +50,13 @@ public class PreTradeRiskResponse {
     private BigDecimal suggestedMaxQuantity;
     private RiskLimitsDto limits;
 
+    // Wallet Asset-Class Card Funding Check
+    private String assetClass;
+    private String assetCardLabel;
+    private BigDecimal assetCardBalance;
+    private BigDecimal assetCardAfter;
+    private BigDecimal freeLiquidityCash;
+
     // Messages
     private List<String> reasons;
     private List<String> warnings;

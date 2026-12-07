@@ -39,16 +39,27 @@ public class MultiAssetMarketService {
 
     /**
      * Resolves the asset class for any symbol string.
+     * Explicit non-equity symbol conventions (e.g., BINANCE:*, *USDT, FX pairs, bonds, commodities)
+     * take precedence over stale persisted EQUITY defaults in market_assets.
      */
     public AssetClass resolveAssetClass(String symbol) {
         if (symbol == null || symbol.isBlank()) return AssetClass.EQUITY;
         String clean = symbol.trim().toUpperCase();
 
-        var assetOpt = assetRepository.findBySymbol(clean);
-        if (assetOpt.isPresent() && assetOpt.get().getAssetClass() != null) {
-            return assetOpt.get().getAssetClass();
+        AssetClass heuristic = AssetClass.fromSymbol(clean);
+        if (heuristic != AssetClass.EQUITY) {
+            return heuristic;
         }
-        return AssetClass.fromSymbol(clean);
+
+        var assetOpt = assetRepository.findBySymbol(clean);
+        return resolveFromHeuristicAndPersisted(heuristic, assetOpt.map(MarketAsset::getAssetClass).orElse(null));
+    }
+
+    private AssetClass resolveFromHeuristicAndPersisted(AssetClass heuristic, AssetClass persisted) {
+        if (heuristic != AssetClass.EQUITY) {
+            return heuristic;
+        }
+        return persisted != null ? persisted : AssetClass.EQUITY;
     }
 
     /**
@@ -127,7 +138,7 @@ public class MultiAssetMarketService {
 
     private MarketInstrumentDto enrichAssetToInstrumentDto(MarketAsset asset) {
         String sym = asset.getSymbol();
-        AssetClass cls = asset.getAssetClass() != null ? asset.getAssetClass() : AssetClass.fromSymbol(sym);
+        AssetClass cls = resolveFromHeuristicAndPersisted(AssetClass.fromSymbol(sym), asset.getAssetClass());
 
         MarketInstrumentDto.MarketInstrumentDtoBuilder builder = MarketInstrumentDto.builder()
                 .symbol(sym)

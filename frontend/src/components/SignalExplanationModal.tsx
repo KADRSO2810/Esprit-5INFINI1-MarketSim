@@ -112,6 +112,108 @@ export const SignalExplanationModal: React.FC<SignalExplanationModalProps> = ({
             </div>
           </div>
 
+          {/* Strategy: Institutional Suite / PORTFOLIO_ADVISOR (5 Pillars + Strategy Comparison + Plan) */}
+          {(expl.strategy === 'PORTFOLIO_ADVISOR' ||
+            expl.strategy === 'TREND_MACD_ADX' ||
+            expl.strategy === 'BOLLINGER_MEAN_REVERSION' ||
+            expl.strategy === 'DONCHIAN_TURTLE_BREAKOUT' ||
+            expl.strategy === 'DUAL_MOMENTUM_QUALITY' ||
+            Array.isArray(expl.pillars)) && (
+            <div className="space-y-3">
+              {expl.positionContext && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
+                  <div className="p-2.5 rounded-xl bg-[#0B1220] border border-subtle">
+                    <span className="text-[10px] text-slate-500 font-sans block">Quantité détenue</span>
+                    <span className="text-white font-bold">
+                      {Number(expl.positionContext.quantityHeld ?? 0).toFixed(4)}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#0B1220] border border-subtle">
+                    <span className="text-[10px] text-slate-500 font-sans block">PRU Moyen</span>
+                    <span className="text-slate-200 font-bold">
+                      ${Number(expl.positionContext.avgCost ?? 0).toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#0B1220] border border-subtle">
+                    <span className="text-[10px] text-slate-500 font-sans block">P&amp;L Latent</span>
+                    <span
+                      className={`font-bold ${
+                        Number(expl.positionContext.unrealizedPnlPct ?? 0) >= 0
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
+                      }`}
+                    >
+                      {Number(expl.positionContext.unrealizedPnlPct ?? 0) >= 0 ? '+' : ''}
+                      {Number(expl.positionContext.unrealizedPnlPct ?? 0).toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-[#0B1220] border border-subtle">
+                    <span className="text-[10px] text-slate-500 font-sans block">Poids Portefeuille</span>
+                    <span className="text-sky-300 font-bold">
+                      {Number(expl.positionContext.portfolioWeightPct ?? 0).toFixed(1)}%
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {expl.actionPlan && (
+                <div className="p-3.5 rounded-xl bg-[#0B1220] border border-sky-500/25 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-mono">
+                    <span className="font-sans font-bold uppercase text-[10px] text-sky-400">
+                      Plan d&apos;action chiffré ({expl.actionLabel || signal.signal})
+                    </span>
+                    {expl.compositeScore !== undefined && (
+                      <span className="font-bold text-white">
+                        Score {Number(expl.compositeScore) > 0 ? '+' : ''}{expl.compositeScore}/100
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-200 leading-relaxed">{expl.actionPlan}</p>
+                  {(expl.suggestedStopLoss || expl.suggestedTakeProfit) && (
+                    <div className="flex flex-wrap gap-3 pt-1 text-[11px] font-mono text-slate-400">
+                      <span>SL suggéré : <strong className="text-rose-300">${Number(expl.suggestedStopLoss ?? 0).toFixed(2)}</strong></span>
+                      <span>TP suggéré : <strong className="text-emerald-300">${Number(expl.suggestedTakeProfit ?? 0).toFixed(2)}</strong></span>
+                      {expl.riskRewardRatio && <span>R/R : <strong className="text-sky-300">1:{Number(expl.riskRewardRatio).toFixed(1)}</strong></span>}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {Array.isArray(expl.pillars) && expl.pillars.length > 0 && (
+                <div className="space-y-2">
+                  <h4 className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+                    Détail des 5 Piliers Quantitatifs
+                  </h4>
+                  <div className="space-y-2">
+                    {expl.pillars.map((p: any) => (
+                      <div
+                        key={p.code}
+                        className="p-3 rounded-xl bg-[#0B1220] border border-subtle space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-100">{p.label}</span>
+                          <span
+                            className={`font-mono font-bold ${
+                              p.score > 0
+                                ? 'text-emerald-400'
+                                : p.score < 0
+                                ? 'text-rose-400'
+                                : 'text-slate-400'
+                            }`}
+                          >
+                            {p.score > 0 ? '+' : ''}{p.score} / {p.maxAbsScore}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-sky-300 block">{p.metricSummary}</span>
+                        <p className="text-[11px] text-slate-400 leading-snug">{p.detail}</p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Strategy: SMA_CROSS (+ SMA component of SMA_SENTIMENT) */}
           {hasSmaData && (
             <div className="space-y-2.5">

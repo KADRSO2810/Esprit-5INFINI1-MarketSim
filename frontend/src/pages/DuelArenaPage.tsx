@@ -3,7 +3,6 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Swords,
   Bot,
-  UserPlus,
   Trophy,
   History,
   Volume2,
@@ -18,19 +17,21 @@ import {
   TrendingDown,
   AlertTriangle,
   RotateCcw,
-  Zap,
   Sparkles,
   Shield,
   Target,
+  Zap,
   X,
   Link,
   Users,
+  Trash2,
+  AtSign,
 } from 'lucide-react';
 import { AppShell } from '../components/layout/AppShell';
+import { useToast } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 import {
   DuelBotProfile,
-  DuelLeaderboardEntry,
   DuelMatch,
   DuelPricePoint,
   DuelScenario,
@@ -43,37 +44,86 @@ import {
   createFriendDuel,
   submitDuelRun,
   getMyDuels,
-  getDuelLeaderboard,
   getDuelInvite,
+  deleteDuelMatch,
 } from '../api/duel';
 import { getActiveCustomChallenges } from '../api/challenge';
+import { FriendItem, socialApi } from '../api/social';
 import { playDuelSfx } from '../utils/duelAudio';
 
-type LobbyTab = 'lobby' | 'admin_challenges' | 'leaderboard' | 'history';
+type LobbyTab = 'admin_challenges' | 'history';
 type OpponentMode = 'AI' | 'FRIEND';
+
+const AI_LEVEL_OPTIONS: Array<{
+  id: DuelBotProfile;
+  label: string;
+  badge: string;
+  desc: string;
+  accent: string;
+}> = [
+  {
+    id: 'AI_DEBUTANT',
+    label: 'IA Débutant',
+    badge: '🟢 Facile',
+    desc: 'Réagit avec retard sur croisements simples, sizing prudent.',
+    accent: 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300',
+  },
+  {
+    id: 'AI_MOYEN',
+    label: 'IA Moyen',
+    badge: '🟡 Équilibré',
+    desc: 'EMA + filtre RSI, Stop-Loss 4% & Take-Profit disciplinés.',
+    accent: 'border-amber-500/50 bg-amber-500/15 text-amber-300',
+  },
+  {
+    id: 'AI_INTERMEDIAIRE',
+    label: 'IA Expert Intermédiaire',
+    badge: '🔥 Intermédiaire',
+    desc: 'Multi-signaux + Trailing Stop à l’aveugle (ne connaît pas le défi et peut perdre).',
+    accent: 'border-cyan-400/60 bg-cyan-500/15 text-cyan-200',
+  },
+];
+
+const formatBotLabel = (profile?: DuelBotProfile | null): string => {
+  switch (profile) {
+    case 'AI_DEBUTANT':
+      return 'IA Débutant';
+    case 'AI_MOYEN':
+      return 'IA Moyen';
+    case 'AI_INTERMEDIAIRE':
+      return 'IA Expert Intermédiaire';
+    case 'HFT_MOMENTUM':
+      return 'Bot Scalper HFT';
+    case 'ALPHA_MEAN_REVERSION':
+      return 'Bot Alpha Quant';
+    case 'CTA_TREND_BREAKOUT':
+      return 'Bot CTA Trend';
+    default:
+      return 'IA Expert Intermédiaire';
+  }
+};
 
 export const DuelArenaPage: React.FC = () => {
   const { user } = useAuth();
+  const toast = useToast();
   const [searchParams] = useSearchParams();
   const inviteTokenParam = searchParams.get('token');
 
-  // Navigation & Tabs
-  const [activeTab, setActiveTab] = useState<LobbyTab>('lobby');
+  // Navigation & Tabs (Uniquement Défis de l'Admin & Mes Duels)
+  const [activeTab, setActiveTab] = useState<LobbyTab>('admin_challenges');
   const [opponentMode, setOpponentMode] = useState<OpponentMode>('AI');
   const [audioEnabled, setAudioEnabled] = useState<boolean>(true);
 
-  // Scenarios & Lobby Configuration
+  // Scenarios & Difficulty Configuration
   const [scenarios, setScenarios] = useState<DuelScenario[]>([]);
   const [selectedScenario, setSelectedScenario] = useState<DuelScenario | null>(null);
-  const [selectedBotProfile, setSelectedBotProfile] = useState<DuelBotProfile>('ALPHA_MEAN_REVERSION');
-  const [friendEmail, setFriendEmail] = useState<string>('');
-  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
-  const [copiedLink, setCopiedLink] = useState<boolean>(false);
+  const [selectedBotProfile, setSelectedBotProfile] = useState<DuelBotProfile>('AI_INTERMEDIAIRE');
 
-  // Leaderboard & History
-  const [leaderboard, setLeaderboard] = useState<DuelLeaderboardEntry[]>([]);
+  // My Duels, Admin Challenges & Accepted Friends
   const [myDuels, setMyDuels] = useState<DuelMatch[]>([]);
+  const [deletingDuelId, setDeletingDuelId] = useState<number | null>(null);
   const [customChallenges, setCustomChallenges] = useState<CustomChallenge[]>([]);
+  const [friendsList, setFriendsList] = useState<FriendItem[]>([]);
 
   // ── IN-GAME COMBAT ENGINE STATE ─────────────────────────────────────────────
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -106,7 +156,7 @@ export const DuelArenaPage: React.FC = () => {
 
   // 1v1 Launch Modal State for Challenges
   const [selected1v1Challenge, setSelected1v1Challenge] = useState<CustomChallenge | null>(null);
-  const [custom1v1FriendEmail, setCustom1v1FriendEmail] = useState<string>('');
+  const [custom1v1FriendPseudo, setCustom1v1FriendPseudo] = useState<string>('');
   const [custom1v1InviteUrl, setCustom1v1InviteUrl] = useState<string | null>(null);
   const [copiedCustom1v1, setCopiedCustom1v1] = useState<boolean>(false);
   const [copiedWifi1v1, setCopiedWifi1v1] = useState<boolean>(false);
@@ -157,15 +207,17 @@ export const DuelArenaPage: React.FC = () => {
           }
         }
 
-        const [lb, my, cChs] = await Promise.all([
-          getDuelLeaderboard(),
+        const [my, cChs, friendsOv] = await Promise.all([
           getMyDuels(),
           getActiveCustomChallenges(),
+          socialApi.getFriendsOverview().catch(() => null),
         ]);
         if (isMounted) {
-          setLeaderboard(lb);
           setMyDuels(my);
           setCustomChallenges(cChs);
+          if (friendsOv?.friends) {
+            setFriendsList(friendsOv.friends);
+          }
         }
       } catch (err) {
         console.error('[DUELS] Erreur chargement initial:', err);
@@ -438,6 +490,24 @@ export const DuelArenaPage: React.FC = () => {
 
   const buildScenarioFromCustomChallenge = (challenge: CustomChallenge): DuelScenario => {
     const durSec = challenge.durationMinutes * 60;
+    // Normalisation OHLC garantie : open[i] = close[i-1] pour afficher les bougies ROUGES aux chutes et VERTES aux hausses
+    let prevClose = challenge.initialPrice || challenge.trajectory?.[0]?.open || 100;
+    const normalizedTrajectory: DuelPricePoint[] = (challenge.trajectory || []).map((pt, idx) => {
+      const close = Number(pt.close ?? prevClose);
+      const open = idx === 0 && pt.open != null ? Number(pt.open) : prevClose;
+      const high = Math.max(Number(pt.high ?? close), open, close);
+      const low = Math.min(Number(pt.low ?? close), open, close);
+      prevClose = close;
+      return {
+        ...pt,
+        step: pt.step ?? idx + 1,
+        open: Math.round(open * 100) / 100,
+        high: Math.round(high * 100) / 100,
+        low: Math.round(low * 100) / 100,
+        close: Math.round(close * 100) / 100,
+      };
+    });
+
     return {
       id: `CUSTOM_${challenge.id}`,
       codeName: `DÉFI MYSTÈRE : ${challenge.assetName}`,
@@ -446,7 +516,7 @@ export const DuelArenaPage: React.FC = () => {
       description: "🔒 Données réelles masquées. Tradez selon vos réflexes et l'analyse technique des chandeliers.",
       durationSeconds: durSec,
       initialCapital: challenge.initialCapital || 50000,
-      priceTrajectory: challenge.trajectory,
+      priceTrajectory: normalizedTrajectory,
       realAssetSymbol: challenge.assetSymbol,
       realAssetName: challenge.assetName,
       realPeriod: `Challenge de ${challenge.durationMinutes} Minutes`,
@@ -454,9 +524,11 @@ export const DuelArenaPage: React.FC = () => {
     };
   };
 
-  // LANCEMENT IMMÉDIAT EN SOLO (Aucune attente, ouverture directe du marché !)
-  const handleLaunchSoloChallenge = async (challenge: CustomChallenge) => {
+  // LANCEMENT IMMÉDIAT CONTRE L'IA (Débutant / Moyen / Expert Intermédiaire)
+  const handleLaunchSoloChallenge = async (challenge: CustomChallenge, levelOverride?: DuelBotProfile) => {
     const sc = buildScenarioFromCustomChallenge(challenge);
+    const chosenLevel = levelOverride || selectedBotProfile || 'AI_INTERMEDIAIRE';
+    setSelectedBotProfile(chosenLevel);
     setSelectedScenario(sc);
     setOpponentMode('AI');
     setSelected1v1Challenge(null);
@@ -488,50 +560,76 @@ export const DuelArenaPage: React.FC = () => {
     try {
       const match = await createAiDuel({
         scenarioId: sc.id,
-        botProfile: selectedBotProfile || 'ALPHA_MEAN_REVERSION',
+        botProfile: chosenLevel,
       });
       setCurrentMatch(match);
       if (match.opponentEquityCurve && match.opponentEquityCurve.length > 0) {
         setBotEquityCurve(match.opponentEquityCurve);
       }
+      getMyDuels().then(setMyDuels).catch(() => {});
     } catch (err) {
       console.warn('[DUELS] Match IA local créé:', err);
     }
   };
 
-  // OUVERTURE DU MODAL DUEL 1V1 (Invite un ami ou bot)
+  // OUVERTURE DU MODAL DUEL 1V1 (Défier l'IA à 3 niveaux ou Inviter un Ami par @pseudo)
   const handleOpen1v1Modal = (challenge: CustomChallenge) => {
     setSelected1v1Challenge(challenge);
-    setCustom1v1FriendEmail('');
+    setCustom1v1FriendPseudo('');
     setCustom1v1InviteUrl(null);
     setCopiedCustom1v1(false);
   };
 
-  // GÉNÉRATION DU LIEN DE DUEL 1V1 AVEC UN AMI
-  const handleCreate1v1FriendInvite = async () => {
+  // SUPPRESSION D'UN DUEL DANS "MES DUELS"
+  const handleDeleteDuel = async (matchId: number) => {
+    try {
+      setDeletingDuelId(matchId);
+      await deleteDuelMatch(matchId);
+      setMyDuels((prev) => prev.filter((d) => d.id !== matchId));
+      toast.success('Duel supprimé', 'Le match a été retiré définitivement de votre historique.');
+    } catch (err: any) {
+      toast.error('Suppression impossible', err?.response?.data?.message || err?.message || 'Erreur réseau');
+    } finally {
+      setDeletingDuelId(null);
+    }
+  };
+
+  // GÉNÉRATION DU LIEN DE DUEL 1V1 AVEC UN AMI (PAR @PSEUDO OU LIEN LIBRE)
+  const handleCreate1v1FriendInvite = async (pseudoOverride?: string) => {
     if (!selected1v1Challenge) return;
     try {
       setIsCreating1v1(true);
       const sc = buildScenarioFromCustomChallenge(selected1v1Challenge);
       setSelectedScenario(sc);
 
-      const targetEmail = custom1v1FriendEmail.trim() || `ami_${Date.now()}@marketsim.local`;
-      const match = await createFriendDuel({
-        friendEmail: targetEmail,
-        scenarioId: sc.id,
-      });
+      const rawInput = (pseudoOverride ?? custom1v1FriendPseudo).trim();
+      const payload = rawInput
+        ? rawInput.includes('@') && rawInput.includes('.') && !rawInput.startsWith('@')
+          ? { friendEmail: rawInput, scenarioId: sc.id }
+          : { friendPseudo: rawInput.replace(/^@/, ''), scenarioId: sc.id }
+        : { friendEmail: `ami_${Date.now()}@marketsim.local`, scenarioId: sc.id };
+
+      const match = await createFriendDuel(payload);
 
       setCurrentMatch(match);
       const inviteUrl = `${window.location.origin}/app/duels?token=${match.inviteToken}`;
       setCustom1v1InviteUrl(inviteUrl);
+      if (rawInput) {
+        toast.success(
+          'Invitation 1v1 envoyée !',
+          `Votre défi contre ${match.opponentName || rawInput} est prêt (notifié dans la messagerie si vous êtes amis).`
+        );
+      }
 
-      // Rafraîchir les duels pour que l'onglet 'Mes Duels' s'incrémente immédiatement
       try {
         const updated = await getMyDuels();
         setMyDuels(updated);
       } catch (e) {}
     } catch (err: any) {
-      alert('Erreur lors de la création du duel 1v1 : ' + (err?.message || 'Erreur réseau'));
+      toast.error(
+        'Invitation impossible',
+        err?.response?.data?.message || err?.message || 'Vérifiez le pseudo saisi.'
+      );
     } finally {
       setIsCreating1v1(false);
     }
@@ -601,75 +699,6 @@ export const DuelArenaPage: React.FC = () => {
     playSfx('countdown');
   };
 
-  // ── START DUEL DEPUIS LE LOBBY ──────────────────────────────────────────────
-  const handleStartDuel = async () => {
-    if (!selectedScenario) return;
-
-    try {
-      playSfx('countdown');
-      let match: DuelMatch;
-
-      if (opponentMode === 'AI') {
-        match = await createAiDuel({
-          scenarioId: selectedScenario.id,
-          botProfile: selectedBotProfile,
-        });
-        setCurrentMatch(match);
-        if (match.opponentEquityCurve && match.opponentEquityCurve.length > 0) {
-          setBotEquityCurve(match.opponentEquityCurve);
-        }
-      } else {
-        if (!friendEmail.trim()) {
-          alert("Veuillez saisir l'adresse email de votre ami.");
-          return;
-        }
-        match = await createFriendDuel({
-          friendEmail: friendEmail.trim(),
-          scenarioId: selectedScenario.id,
-        });
-        setCurrentMatch(match);
-        setCreatedInviteUrl(`${window.location.origin}/app/duels?token=${match.inviteToken}`);
-      }
-
-      // Reset combat state
-      const startingCapital = selectedScenario.initialCapital || 50000;
-      setCash(startingCapital);
-      setOwnedShares(0);
-      setAvgBuyPrice(0);
-      setRealizedPnl(0);
-      setOrderQuantity(10);
-      setStopLossPrice(null);
-      setTakeProfitPrice(null);
-      setLastAutoExitMessage(null);
-      setPlayerTradesCount(0);
-      setPlayerEquityCurve([startingCapital]);
-      setPlayerPeakEquity(startingCapital);
-      setPlayerMaxDrawdown(0);
-      setCurrentStepIndex(0);
-      setRemainingSeconds(selectedScenario.durationSeconds || 600);
-      setReplaySpeed(1);
-      setIsPaused(false);
-      setIsPlaying(true);
-    } catch (err) {
-      console.error('[DUELS] Erreur démarrage match:', err);
-      // Fallback local play if backend route in progress
-      const startingCapital = selectedScenario.initialCapital || 50000;
-      setCash(startingCapital);
-      setOwnedShares(0);
-      setAvgBuyPrice(0);
-      setRealizedPnl(0);
-      setOrderQuantity(10);
-      setStopLossPrice(null);
-      setTakeProfitPrice(null);
-      setLastAutoExitMessage(null);
-      setCurrentStepIndex(0);
-      setRemainingSeconds(selectedScenario.durationSeconds || 600);
-      setReplaySpeed(1);
-      setIsPaused(false);
-      setIsPlaying(true);
-    }
-  };
-
   // ── END GAME & THE BIG REVEAL ───────────────────────────────────────────────
   const endGame = async () => {
     setIsPlaying(false);
@@ -729,15 +758,16 @@ export const DuelArenaPage: React.FC = () => {
       matchResult.historicalContext = matchResult.historicalContext || scenarioContext;
 
       setCompletedMatchResult(matchResult);
+      getMyDuels().then(setMyDuels).catch(() => {});
     } catch (e) {
       console.warn('[DUELS] Soumission backend échouée, fallback calcul local:', e);
       // Fallback local visual match result
       const mockResult: DuelMatch = {
         id: currentMatch?.id || 999,
         challengerId: user?.id || 1,
-        challengerName: user?.email?.split('@')[0] || 'Vous',
+        challengerName: user?.pseudo ? `@${user.pseudo}` : user?.email?.split('@')[0] || 'Vous',
         opponentType: opponentMode === 'AI' ? 'AI_QUANT' : 'HUMAN',
-        opponentName: opponentMode === 'AI' ? `Bot ${selectedBotProfile}` : friendEmail || 'Ami Invité',
+        opponentName: opponentMode === 'AI' ? formatBotLabel(selectedBotProfile) : currentMatch?.opponentName || 'Ami Invité',
         scenarioId: selectedScenario?.id || 'CUSTOM_1',
         scenarioTitle: selectedScenario?.codeName || 'ACTIF MYSTÈRE',
         status: 'COMPLETED',
@@ -753,7 +783,7 @@ export const DuelArenaPage: React.FC = () => {
         opponentScore: Math.round(opponentNetPnl * 1.5 + 950),
         opponentTrades: 6,
         winnerRole: isWin ? 'CHALLENGER' : 'OPPONENT',
-        winnerName: isWin ? 'Vous' : `Bot ${selectedBotProfile}`,
+        winnerName: isWin ? 'Vous' : formatBotLabel(selectedBotProfile),
         createdAt: new Date().toISOString(),
         completedAt: new Date().toISOString(),
         realAssetSymbol: scenarioSymbol,
@@ -765,13 +795,6 @@ export const DuelArenaPage: React.FC = () => {
     }
 
     setShowRevealModal(true);
-  };
-
-  const copyInviteToClipboard = () => {
-    if (!createdInviteUrl) return;
-    navigator.clipboard.writeText(createdInviteUrl);
-    setCopiedLink(true);
-    setTimeout(() => setCopiedLink(false), 2500);
   };
 
   const copyShareDuelResult = () => {
@@ -854,28 +877,17 @@ export const DuelArenaPage: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-400">
-                Trader Humain vs Agents IA Quants & Défis Amis par Email • Actifs & dates masqués
+                Défis Officiels de l'Admin contre IA (Débutant / Moyen / Intermédiaire) ou Amis par @pseudo
               </p>
             </div>
           </div>
 
-          {/* Navigation Tabs */}
+          {/* Navigation Tabs (Uniquement Défis de l'Admin & Mes Duels) */}
           {!isPlaying && (
             <div className="flex items-center bg-slate-900 border border-slate-800 rounded-xl p-1 gap-1">
               <button
-                onClick={() => setActiveTab('lobby')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  activeTab === 'lobby'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Zap className="w-3.5 h-3.5" />
-                L'Arène
-              </button>
-              <button
                 onClick={() => setActiveTab('admin_challenges')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   activeTab === 'admin_challenges'
                     ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
@@ -885,19 +897,8 @@ export const DuelArenaPage: React.FC = () => {
                 Défis de l'Admin ({customChallenges.length})
               </button>
               <button
-                onClick={() => setActiveTab('leaderboard')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  activeTab === 'leaderboard'
-                    ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-sm'
-                    : 'text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <Trophy className="w-3.5 h-3.5" />
-                Panthéon Mondial
-              </button>
-              <button
                 onClick={() => setActiveTab('history')}
-                className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                className={`flex items-center gap-2 px-4 py-1.5 rounded-lg text-xs font-semibold transition-all ${
                   activeTab === 'history'
                     ? 'bg-gradient-to-r from-cyan-500 to-blue-600 text-white shadow-sm'
                     : 'text-slate-400 hover:text-slate-200'
@@ -1074,7 +1075,9 @@ export const DuelArenaPage: React.FC = () => {
                   <div className="flex-1">
                     <div className="flex items-center justify-between">
                       <span className="text-xs uppercase font-semibold text-purple-400 tracking-wider">
-                        {currentMatch?.opponentType === 'AI_QUANT' ? `Agent Quant : ${selectedBotProfile}` : currentMatch?.opponentEmail || 'Adversaire'}
+                        {currentMatch?.opponentType === 'AI_QUANT'
+                          ? formatBotLabel(currentMatch?.botProfile || selectedBotProfile)
+                          : currentMatch?.opponentName || currentMatch?.opponentEmail || 'Adversaire'}
                       </span>
                       <span className={`text-xs font-mono font-bold ${opponentNetPnl >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
                         {opponentRoi >= 0 ? '+' : ''}{opponentRoi.toFixed(2)}%
@@ -1695,210 +1698,12 @@ export const DuelArenaPage: React.FC = () => {
                 </div>
               </div>
             </div>
-          ) : activeTab === 'lobby' ? (
-            /* ─────────────────────────────────────────────────────────────────── */
-            /* 2. LOBBY VIEW : CHOOSE OPPONENT & SCENARIO                          */
-            /* ─────────────────────────────────────────────────────────────────── */
-            <div className="space-y-8 animate-fadeIn">
-              {/* HERO BANNER */}
-              <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-cyan-950/60 via-slate-900 to-blue-950/50 border border-cyan-500/30 p-8 shadow-2xl">
-                <div className="absolute top-0 right-0 -mr-16 -mt-16 w-80 h-80 bg-cyan-500/10 rounded-full blur-3xl pointer-events-none" />
-                <div className="max-w-2xl">
-                  <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-bold font-mono mb-3">
-                    <Sparkles className="w-3.5 h-3.5" /> REPLAY À L'AVEUGLE • ZERO HINDSIGHT BIAS
-                  </div>
-                  <h2 className="text-3xl font-extrabold text-white tracking-tight">
-                    Affrontez un Trader ou une <span className="text-cyan-400">IA Quant</span> en 1v1
-                  </h2>
-                  <p className="text-slate-300 text-sm mt-2 leading-relaxed">
-                    Le nom de l'actif et les dates réelles sont masqués pendant les 120 secondes de trading. Seule votre lecture pure du prix, de la volatilité et du carnet compte. À la fin : <b>The Big Reveal</b> dévoile la vérité historique !
-                  </p>
-                </div>
-              </div>
-
-              {/* STEP 1 : CHOOSE OPPONENT TYPE */}
-              <div className="space-y-4">
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center text-xs font-mono">1</span>
-                  Choisissez votre Type d'Adversaire
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* OPTION A : BOT IA QUANT */}
-                  <div
-                    onClick={() => setOpponentMode('AI')}
-                    className={`cursor-pointer rounded-2xl p-5 border transition-all ${
-                      opponentMode === 'AI'
-                        ? 'bg-slate-900 border-cyan-400 shadow-lg shadow-cyan-500/10'
-                        : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-cyan-500/20 text-cyan-400 flex items-center justify-center">
-                          <Bot className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className="text-sm font-bold text-white">Agent IA Quant (Solo)</div>
-                          <div className="text-xs text-slate-400">Algorithme quantitatif haute fréquence</div>
-                        </div>
-                      </div>
-                      <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${opponentMode === 'AI' ? 'border-cyan-400 bg-cyan-400' : 'border-slate-600'}`}>
-                        {opponentMode === 'AI' && <Check className="w-3 h-3 text-slate-950 font-bold" />}
-                      </div>
-                    </div>
-
-                    {/* BOT PROFILE PICKER */}
-                    {opponentMode === 'AI' && (
-                      <div className="space-y-2 mt-4 pt-3 border-t border-slate-800">
-                        <div className="text-xs font-semibold text-slate-400">Profil de l'IA Quant :</div>
-                        <div className="grid grid-cols-3 gap-2">
-                          {[
-                            { id: 'HFT_MOMENTUM', name: 'Scalper HFT', desc: 'Momentum violent' },
-                            { id: 'ALPHA_MEAN_REVERSION', name: 'Alpha Quant', desc: 'Retour à la moyenne' },
-                            { id: 'CTA_TREND_BREAKOUT', name: 'CTA Trend', desc: 'Breakouts & Suivi' },
-                          ].map((b) => (
-                            <button
-                              key={b.id}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedBotProfile(b.id as DuelBotProfile);
-                              }}
-                              className={`p-2 rounded-xl text-left border transition-all ${
-                                selectedBotProfile === b.id
-                                  ? 'bg-cyan-500/20 border-cyan-500/60 text-white'
-                                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                              }`}
-                            >
-                              <div className="text-xs font-bold">{b.name}</div>
-                              <div className="text-[10px] text-slate-400 mt-0.5">{b.desc}</div>
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* OPTION B : FRIEND CHALLENGE BY EMAIL */}
-                  <div
-                    onClick={() => setOpponentMode('FRIEND')}
-                    className={`cursor-pointer rounded-2xl p-5 border transition-all ${
-                      opponentMode === 'FRIEND'
-                        ? 'bg-slate-900 border-cyan-400 shadow-lg shadow-cyan-500/10'
-                        : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between mb-3">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl bg-purple-500/20 text-purple-400 flex items-center justify-center">
-                          <UserPlus className="w-5 h-5" />
-                        </div>
-                        <div>
-                          <div className="text-sm font-bold text-white">Défier un Ami par Email</div>
-                          <div className="text-xs text-slate-400">Match 1v1 asynchrone sur la même seed</div>
-                        </div>
-                      </div>
-                      <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center ${opponentMode === 'FRIEND' ? 'border-cyan-400 bg-cyan-400' : 'border-slate-600'}`}>
-                        {opponentMode === 'FRIEND' && <Check className="w-3 h-3 text-slate-950 font-bold" />}
-                      </div>
-                    </div>
-
-                    {opponentMode === 'FRIEND' && (
-                      <div className="space-y-3 mt-4 pt-3 border-t border-slate-800">
-                        <div className="text-xs font-semibold text-slate-400">Email du camarade ou trader :</div>
-                        <input
-                          type="email"
-                          value={friendEmail}
-                          onChange={(e) => setFriendEmail(e.target.value)}
-                          placeholder="ex: collegue@esprit.tn"
-                          className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 font-mono"
-                        />
-                        {createdInviteUrl && (
-                          <div className="bg-slate-950 border border-cyan-500/30 rounded-xl p-2.5 flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-mono text-cyan-300 truncate">{createdInviteUrl}</span>
-                            <button
-                              onClick={copyInviteToClipboard}
-                              className="px-2.5 py-1 bg-cyan-500 hover:bg-cyan-400 text-slate-950 rounded-lg text-xs font-bold flex items-center gap-1"
-                            >
-                              {copiedLink ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                              {copiedLink ? 'Copié !' : 'Copier'}
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {/* STEP 2 : CHOOSE BLIND SCENARIO */}
-              <div className="space-y-4">
-                <h3 className="text-base font-bold text-white flex items-center gap-2">
-                  <span className="w-6 h-6 rounded-lg bg-cyan-500/20 text-cyan-400 flex items-center justify-center text-xs font-mono">2</span>
-                  Sélectionnez le Scénario de Marché Blind
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-                  {scenarios.map((sc) => {
-                    const isSelected = selectedScenario?.id === sc.id;
-                    return (
-                      <div
-                        key={sc.id}
-                        onClick={() => setSelectedScenario(sc)}
-                        className={`cursor-pointer rounded-2xl p-5 border flex flex-col justify-between transition-all ${
-                          isSelected
-                            ? 'bg-slate-900 border-cyan-400 shadow-lg shadow-cyan-500/10 scale-[1.02]'
-                            : 'bg-slate-900/40 border-slate-800 hover:border-slate-700'
-                        }`}
-                      >
-                        <div>
-                          <div className="flex items-center justify-between mb-2">
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-400 border border-cyan-500/30">
-                              {sc.category}
-                            </span>
-                            <span
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                                sc.difficulty === 'EXTREME'
-                                  ? 'bg-rose-500/20 text-rose-400'
-                                  : sc.difficulty === 'HARD'
-                                  ? 'bg-amber-500/20 text-amber-400'
-                                  : 'bg-emerald-500/20 text-emerald-400'
-                              }`}
-                            >
-                              {sc.difficulty}
-                            </span>
-                          </div>
-                          <h4 className="text-sm font-bold text-white font-mono">{sc.codeName}</h4>
-                          <p className="text-xs text-slate-400 mt-2 line-clamp-3 leading-relaxed">{sc.description}</p>
-                        </div>
-
-                        <div className="mt-4 pt-3 border-t border-slate-800 flex items-center justify-between text-xs text-slate-400 font-mono">
-                          <span>Durée: {sc.durationSeconds}s</span>
-                          <span>Cap: $50 000</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* LAUNCH BUTTON */}
-              <div className="pt-4 flex justify-center">
-                <button
-                  onClick={handleStartDuel}
-                  className="px-10 py-4 bg-gradient-to-r from-cyan-500 via-blue-600 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 text-white font-extrabold text-base rounded-2xl shadow-xl shadow-cyan-500/25 active:scale-95 transition-all flex items-center gap-3"
-                >
-                  <Play className="w-5 h-5 fill-current" />
-                  ENTRER DANS L'ARÈNE 1v1 MAINTENANT
-                </button>
-              </div>
-            </div>
           ) : activeTab === 'admin_challenges' ? (
             /* ─────────────────────────────────────────────────────────────────── */
-            /* 2.5 DÉFIS OFFICIELS DE L'ADMIN (ACTIF X, 10/20/30 MIN)             */
+            /* 2. DÉFIS OFFICIELS DE L'ADMIN (IA 3 NIVEAUX OU INVITER UN AMI)     */
             /* ─────────────────────────────────────────────────────────────────── */
             <div className="space-y-6 animate-fadeIn">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-purple-950/60 via-slate-900 to-indigo-950/50 border border-purple-500/30 rounded-3xl p-7 shadow-xl">
+              <div className="flex flex-col gap-5 bg-gradient-to-r from-purple-950/60 via-slate-900 to-indigo-950/50 border border-purple-500/30 rounded-3xl p-7 shadow-xl">
                 <div>
                   <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-purple-500/10 border border-purple-500/30 text-purple-300 text-xs font-mono font-bold mb-2">
                     <Sparkles className="w-3.5 h-3.5" /> ÉPREUVES DU MAÎTRE DU JEU
@@ -1906,9 +1711,42 @@ export const DuelArenaPage: React.FC = () => {
                   <h2 className="text-2xl font-black text-white tracking-tight flex items-center gap-2">
                     Défis Officiels de l'Admin <span className="text-purple-400">Actif X</span>
                   </h2>
-                  <p className="text-xs text-slate-300 mt-1 max-w-2xl leading-relaxed">
-                    Scénarios sur-mesure confectionnés manuellement par l'administrateur avec des chocs programmés, fausses alertes news et retournements paraboliques sur 10, 20 ou 30 minutes.
+                  <p className="text-xs text-slate-300 mt-1 max-w-3xl leading-relaxed">
+                    Choisissez votre niveau d'adversaire IA (<b>strictement à l'aveugle</b> : l'IA ne connaît pas le scénario à l'avance et peut perdre face à un bon trader) ou invitez un ami via son <span className="font-mono text-sky-300">@pseudo</span>.
                   </p>
+                </div>
+
+                {/* SÉLECTEUR DE NIVEAU IA (DÉBUTANT / MOYEN / EXPERT INTERMÉDIAIRE) */}
+                <div className="space-y-2">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                    <Bot className="w-4 h-4 text-cyan-400" />
+                    Niveau de l'IA à affronter sur les défis :
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    {AI_LEVEL_OPTIONS.map((lvl) => {
+                      const active = selectedBotProfile === lvl.id;
+                      return (
+                        <button
+                          key={lvl.id}
+                          type="button"
+                          onClick={() => setSelectedBotProfile(lvl.id)}
+                          className={`rounded-2xl border p-3.5 text-left transition-all ${
+                            active
+                              ? `${lvl.accent} shadow-lg scale-[1.01]`
+                              : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-black text-white">{lvl.label}</span>
+                            <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-black/30">
+                              {lvl.badge}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-300/90 mt-1 leading-snug">{lvl.desc}</p>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -1945,8 +1783,7 @@ export const DuelArenaPage: React.FC = () => {
                           <span>🔒 Effet Suspens Garanti</span>
                         </div>
                         <p className="text-xs text-slate-400 leading-relaxed">
-                          L'identité de l'actif, son historique et la chronologie des chocs sont tenus secrets.
-                          Tradez à l'aveugle selon vos réflexes et vos chandeliers japonais !
+                          L'identité de l'actif, son historique et la chronologie des chocs sont tenus secrets pour vous comme pour l'IA.
                         </p>
                       </div>
                     </div>
@@ -1959,17 +1796,17 @@ export const DuelArenaPage: React.FC = () => {
 
                       <div className="grid grid-cols-2 gap-2">
                         <button
-                          onClick={() => handleLaunchSoloChallenge(c)}
-                          className="w-full py-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-black text-xs rounded-xl shadow-lg shadow-purple-500/20 active:scale-95 transition-all flex items-center justify-center gap-2"
+                          onClick={() => handleLaunchSoloChallenge(c, selectedBotProfile)}
+                          className="w-full py-3 bg-gradient-to-r from-purple-600 via-indigo-600 to-blue-600 hover:from-purple-500 hover:to-blue-500 text-white font-black text-xs rounded-xl shadow-lg shadow-purple-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5"
                         >
-                          <Play className="w-3.5 h-3.5 fill-current" /> Jouer Solo
+                          <Bot className="w-3.5 h-3.5" /> vs {formatBotLabel(selectedBotProfile).replace('IA ', '')}
                         </button>
 
                         <button
                           onClick={() => handleOpen1v1Modal(c)}
-                          className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-white font-black text-xs rounded-xl border border-slate-700 hover:border-cyan-500/40 active:scale-95 transition-all flex items-center justify-center gap-2"
+                          className="w-full py-3 bg-slate-800 hover:bg-slate-700 text-white font-black text-xs rounded-xl border border-slate-700 hover:border-cyan-500/40 active:scale-95 transition-all flex items-center justify-center gap-1.5"
                         >
-                          <Swords className="w-3.5 h-3.5 text-cyan-400" /> Duel 1v1
+                          <Users className="w-3.5 h-3.5 text-cyan-400" /> Inviter Ami
                         </button>
                       </div>
                     </div>
@@ -1977,97 +1814,56 @@ export const DuelArenaPage: React.FC = () => {
                 ))}
               </div>
             </div>
-          ) : activeTab === 'leaderboard' ? (
-            /* ─────────────────────────────────────────────────────────────────── */
-            /* 3. PANTHÉON MONDIAL DES DUELS 1V1                                   */
-            /* ─────────────────────────────────────────────────────────────────── */
-            <div className="space-y-6 animate-fadeIn">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                    <Trophy className="w-6 h-6 text-amber-400" /> Panthéon Mondial des Duels 1v1
-                  </h2>
-                  <p className="text-xs text-slate-400">Les victoires les plus mémorables enregistrées sur les Blind Replays</p>
-                </div>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-950/80 text-slate-400 font-semibold border-b border-slate-800 uppercase tracking-wider text-[11px]">
-                    <tr>
-                      <th className="p-4">Rang</th>
-                      <th className="p-4">Vainqueur</th>
-                      <th className="p-4">Adversaire Vaincu</th>
-                      <th className="p-4">Scénario</th>
-                      <th className="p-4 text-right">PnL Net ($)</th>
-                      <th className="p-4 text-right">ROI (%)</th>
-                      <th className="p-4 text-right">Score</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/60 font-mono">
-                    {leaderboard.length === 0 ? (
-                      <tr>
-                        <td colSpan={7} className="p-8 text-center text-slate-500">
-                          Aucun duel terminé pour le moment. Soyez le premier champion !
-                        </td>
-                      </tr>
-                    ) : (
-                      leaderboard.map((e) => (
-                        <tr key={e.matchId} className="hover:bg-slate-800/40 transition-colors">
-                          <td className="p-4 font-bold">
-                            {e.rank === 1 ? '🥇 #1' : e.rank === 2 ? '🥈 #2' : e.rank === 3 ? '🥉 #3' : `#${e.rank}`}
-                          </td>
-                          <td className="p-4 font-bold text-cyan-400">{e.winnerName}</td>
-                          <td className="p-4 text-slate-400">{e.loserName}</td>
-                          <td className="p-4 text-slate-300">{e.scenarioTitle}</td>
-                          <td className="p-4 text-right font-bold text-emerald-400">
-                            +${e.winnerPnl?.toLocaleString()}
-                          </td>
-                          <td className="p-4 text-right font-bold text-emerald-400">
-                            +{e.winnerRoi?.toFixed(2)}%
-                          </td>
-                          <td className="p-4 text-right font-bold text-amber-400">{e.winnerScore} pts</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
           ) : (
             /* ─────────────────────────────────────────────────────────────────── */
-            /* 4. MES DUELS & HISTORIQUE                                           */
+            /* 3. MES DUELS & HISTORIQUE (AVEC SUPPRESSION 1-CLIC)                 */
             /* ─────────────────────────────────────────────────────────────────── */
             <div className="space-y-6 animate-fadeIn">
               <div>
                 <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                  <History className="w-6 h-6 text-cyan-400" /> Mon Historique de Duels
+                  <History className="w-6 h-6 text-cyan-400" /> Mes Duels & Historique
                 </h2>
-                <p className="text-xs text-slate-400">Retrouvez vos matchs passés et les invitations envoyées</p>
+                <p className="text-xs text-slate-400">
+                  Retrouvez vos matchs en cours, invitations 1v1 et résultats passés. Vous pouvez supprimer n'importe quel duel à tout moment.
+                </p>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                 {myDuels.length === 0 ? (
                   <div className="col-span-3 text-center p-12 bg-slate-900 border border-slate-800 rounded-2xl text-slate-400">
-                    Vous n'avez pas encore disputé de duel. Lancez votre premier défi !
+                    Vous n'avez pas encore disputé de duel. Lancez un Défi de l'Admin contre l'IA ou un ami !
                   </div>
                 ) : (
                   myDuels.map((m) => (
                     <div key={m.id} className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-mono font-bold text-cyan-400">{m.scenarioTitle}</span>
-                        <span
-                          className={`text-[10px] font-bold px-2 py-0.5 rounded ${
-                            m.status === 'COMPLETED'
-                              ? 'bg-emerald-500/20 text-emerald-400'
-                              : 'bg-amber-500/20 text-amber-400'
-                          }`}
-                        >
-                          {m.status}
-                        </span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-mono font-bold text-cyan-400 truncate">{m.scenarioTitle}</span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span
+                            className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                              m.status === 'COMPLETED'
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : 'bg-amber-500/20 text-amber-400'
+                            }`}
+                          >
+                            {m.status}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteDuel(m.id)}
+                            disabled={deletingDuelId === m.id}
+                            title="Supprimer ce duel"
+                            className="p-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-400 hover:bg-rose-500/25 hover:text-rose-200 transition disabled:opacity-40"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                       <div className="text-sm font-semibold text-white">
-                        Adversaire : {m.opponentType === 'AI_QUANT' ? `Bot ${m.botProfile}` : m.opponentEmail || 'Ami'}
+                        Adversaire :{' '}
+                        {m.opponentType === 'AI_QUANT'
+                          ? formatBotLabel(m.botProfile)
+                          : m.opponentName || m.opponentEmail || 'Ami'}
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-xs font-mono pt-2 border-t border-slate-800">
                         <div>
@@ -2196,7 +1992,7 @@ export const DuelArenaPage: React.FC = () => {
                 <button
                   onClick={() => {
                     setShowRevealModal(false);
-                    setActiveTab('lobby');
+                    setActiveTab('admin_challenges');
                   }}
                   className="flex-1 py-3 bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white font-bold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-cyan-500/20 transition-all"
                 >
@@ -2240,46 +2036,87 @@ export const DuelArenaPage: React.FC = () => {
                     🔒 <b>Effet Suspens Garanti</b> : L'actif est masqué pour vous deux. Le joueur qui réalise la meilleure performance (PnL & Drawdown) remporte le duel !
                   </div>
 
-                  {/* OPTION 1 : DUEL IMMEDIATE VS IA QUANT */}
-                  <div className="border border-slate-800 rounded-2xl p-4 bg-slate-950/40 space-y-2">
+                  {/* OPTION 1 : DUEL IMMEDIAT VS IA (CHOIX DU NIVEAU) */}
+                  <div className="border border-slate-800 rounded-2xl p-4 bg-slate-950/40 space-y-3">
                     <div className="text-xs font-bold text-white flex items-center gap-2">
-                      <Bot className="w-4 h-4 text-cyan-400" /> Option 1 : Affronter l'IA Quant (Solo 1v1)
+                      <Bot className="w-4 h-4 text-cyan-400" /> Option 1 : Défier l'IA (Choisissez le niveau)
                     </div>
-                    <p className="text-[11px] text-slate-400">
-                      Combattez un bot algorithmique haute fréquence immédiatement sans attendre.
-                    </p>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {AI_LEVEL_OPTIONS.map((lvl) => (
+                        <button
+                          key={lvl.id}
+                          type="button"
+                          onClick={() => setSelectedBotProfile(lvl.id)}
+                          className={`rounded-xl border px-2 py-2 text-center text-[11px] font-bold transition ${
+                            selectedBotProfile === lvl.id
+                              ? lvl.accent
+                              : 'border-slate-800 bg-slate-900 text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {lvl.label.replace('IA ', '')}
+                        </button>
+                      ))}
+                    </div>
                     <button
-                      onClick={() => handleLaunchSoloChallenge(selected1v1Challenge)}
+                      onClick={() => handleLaunchSoloChallenge(selected1v1Challenge, selectedBotProfile)}
                       className="w-full py-2.5 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs rounded-xl shadow-md shadow-cyan-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5"
                     >
-                      <Play className="w-3.5 h-3.5 fill-current" /> Lancer contre l'IA Maintenant
+                      <Play className="w-3.5 h-3.5 fill-current" /> Lancer contre {formatBotLabel(selectedBotProfile)}
                     </button>
                   </div>
 
-                  {/* OPTION 2 : DUEL VS UN AMI */}
+                  {/* OPTION 2 : INVITER UN AMI PAR @PSEUDO */}
                   <div className="border border-purple-500/30 rounded-2xl p-4 bg-purple-950/20 space-y-3">
                     <div className="text-xs font-bold text-white flex items-center gap-2">
-                      <Users className="w-4 h-4 text-purple-400" /> Option 2 : Inviter un Ami (Lien de Partage 1-Clic)
+                      <Users className="w-4 h-4 text-purple-400" /> Option 2 : Inviter un Ami par @pseudo
                     </div>
+
+                    {friendsList.length > 0 && (
+                      <div className="space-y-1.5">
+                        <span className="text-[10px] text-slate-400 font-semibold block">
+                          Sélection rapide parmi vos amis MarketSim :
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {friendsList.map((f) => (
+                            <button
+                              key={f.friendshipId}
+                              type="button"
+                              onClick={() => setCustom1v1FriendPseudo(f.friendPseudo)}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono font-bold transition ${
+                                custom1v1FriendPseudo === f.friendPseudo
+                                  ? 'border-purple-400 bg-purple-500/25 text-white'
+                                  : 'border-slate-700 bg-slate-900 text-sky-300 hover:border-purple-400/50'
+                              }`}
+                            >
+                              @{f.friendPseudo}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     <div>
                       <label className="text-[10px] text-slate-400 font-semibold block mb-1">
-                        Email de l'ami (ou laissez vide pour générer un lien libre) :
+                        Pseudo unique de votre ami (ou laissez vide pour un lien libre) :
                       </label>
-                      <input
-                        type="email"
-                        value={custom1v1FriendEmail}
-                        onChange={(e) => setCustom1v1FriendEmail(e.target.value)}
-                        placeholder="ami@exemple.com"
-                        className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-600 focus:outline-none focus:border-purple-400"
-                      />
+                      <div className="relative">
+                        <AtSign className="w-3.5 h-3.5 text-purple-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={custom1v1FriendPseudo}
+                          onChange={(e) => setCustom1v1FriendPseudo(e.target.value)}
+                          placeholder="pseudo_ami"
+                          className="w-full bg-slate-950 border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-xs font-mono text-white placeholder-slate-600 focus:outline-none focus:border-purple-400"
+                        />
+                      </div>
                     </div>
                     <button
-                      onClick={handleCreate1v1FriendInvite}
+                      onClick={() => handleCreate1v1FriendInvite()}
                       disabled={isCreating1v1}
                       className="w-full py-2.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-md shadow-purple-500/20 active:scale-95 transition-all flex items-center justify-center gap-1.5"
                     >
                       <Link className="w-3.5 h-3.5" />
-                      {isCreating1v1 ? 'Génération du lien...' : "🔗 Générer le Lien d'Invitation 1v1"}
+                      {isCreating1v1 ? 'Création du défi...' : "Envoyer le Défi & Générer le Lien 1v1"}
                     </button>
                   </div>
                 </div>

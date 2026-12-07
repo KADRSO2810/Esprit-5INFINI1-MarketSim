@@ -1,6 +1,7 @@
 import React from 'react';
 import { MarketQuote } from '../api/market';
 import { LivePulseDot, AssetLogo } from './ui';
+import { getAssetDisplay } from '../utils/assetCatalog';
 
 interface MarketTickerTapeProps {
   symbols: string[];
@@ -34,16 +35,23 @@ export const MarketTickerTape: React.FC<MarketTickerTapeProps> = ({
       {symbols.map((sym) => {
         const q = quotes[sym];
         const prev = prevPrices[sym];
+        const hasQuote24h = q?.change24hPct !== undefined && q?.change24hPct !== null;
         const hasDiff = Boolean(q && prev && prev > 0 && q.price !== prev);
-        const pctDiff = hasDiff && q && prev ? ((q.price - prev) / prev) * 100 : null;
+        const pctDiff = hasQuote24h
+          ? q!.change24hPct!
+          : hasDiff && q && prev
+            ? ((q.price - prev) / prev) * 100
+            : null;
         const isUp = pctDiff !== null ? pctDiff >= 0 : true;
         const isSelected = selectedSymbol === sym;
+        const info = getAssetDisplay(sym);
 
         return (
           <button
             key={`${copyIndex}-${sym}`}
             type="button"
             onClick={() => onSelectSymbol?.(sym)}
+            title={`${info.realName} (${info.displaySymbol})`}
             className={`relative z-0 group flex items-center gap-2 px-3 py-2 rounded-lg border text-xs transition shrink-0 ${
               isSelected
                 ? 'bg-sky-500/15 border-sky-400/45 shadow-[0_0_16px_-4px_rgba(56,189,248,0.45)]'
@@ -57,7 +65,10 @@ export const MarketTickerTape: React.FC<MarketTickerTapeProps> = ({
             />
             <AssetLogo symbol={sym} size="sm" />
             <span className="font-bold tracking-tight text-white group-hover:text-sky-300 transition-colors">
-              {sym}
+              {info.shortName}
+            </span>
+            <span className="text-[10px] font-mono text-slate-400">
+              {info.displaySymbol}
             </span>
             {q ? (
               <>

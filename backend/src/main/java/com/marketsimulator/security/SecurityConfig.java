@@ -69,6 +69,7 @@ public class SecurityConfig {
                 )
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
+                        .requestMatchers("/api/auth/change-password", "/api/auth/resend-verification").authenticated()
                         .requestMatchers("/api/auth/**").permitAll()
                         .requestMatchers("/ws/**").permitAll()
                         .requestMatchers(
@@ -76,9 +77,9 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
-                        .requestMatchers(HttpMethod.GET, "/api/market/last-quotes", "/api/market/quotes", "/api/orders/orderbook", "/api/arena/bosses/**", "/api/arena/leaderboard", "/api/duels/scenarios/**", "/api/duels/invite/**", "/api/duels/leaderboard", "/api/challenges/active", "/api/challenges/{id}", "/api/challenges/{id}/leaderboard").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/market/last-quotes", "/api/market/quotes", "/api/orders/orderbook", "/api/arena/bosses/**", "/api/arena/presets/**", "/api/arena/assets/**", "/api/arena/leaderboard", "/api/duels/scenarios/**", "/api/duels/invite/**", "/api/duels/leaderboard", "/api/challenges/active", "/api/challenges/{id}", "/api/challenges/{id}/leaderboard").permitAll()
                         .requestMatchers("/api/market/watchlist/**").authenticated()
-                        .requestMatchers("/api/admin/**").hasRole("ADMIN")
+                        .requestMatchers("/api/admin/**", "/api/challenges/admin/**").hasRole("ADMIN")
                         .requestMatchers("/api/me").authenticated()
                         .anyRequest().authenticated()
                 )
