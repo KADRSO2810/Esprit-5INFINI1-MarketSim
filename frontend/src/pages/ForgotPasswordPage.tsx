@@ -5,6 +5,7 @@ import axios from 'axios';
 import { forgotPassword, ForgotPasswordResponse } from '../api/auth';
 import { CinematicLoginBackground } from '../components/auth';
 import { OrbitalSpinner, StatusAlert, ThemeToggle } from '../components/ui';
+import { Seo } from '../components/seo/Seo';
 
 export const ForgotPasswordPage: React.FC = () => {
   const navigate = useNavigate();
@@ -37,6 +38,11 @@ export const ForgotPasswordPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#070B14] flex flex-col justify-center py-12 px-4 sm:px-6 relative overflow-hidden">
+      <Seo
+        title="Mot de passe oublié — MarketSim Quant"
+        description="Réinitialisez votre mot de passe MarketSim Quant en toute sécurité."
+        noIndex
+      />
       <CinematicLoginBackground />
       <div className="fixed top-4 right-4 z-30">
         <ThemeToggle compact />

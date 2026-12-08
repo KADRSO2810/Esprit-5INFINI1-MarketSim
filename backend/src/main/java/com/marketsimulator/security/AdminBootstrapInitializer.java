@@ -29,8 +29,8 @@ public class AdminBootstrapInitializer implements ApplicationRunner {
             UserRepository userRepository,
             PasswordEncoder passwordEncoder,
             @Value("${app.admin.email:admin@marketsimulator.com}") String adminEmail,
-            @Value("${app.admin.password:Admin@MarketSim2026!}") String adminPassword,
-            @Value("${app.admin.bootstrap-enabled:true}") boolean bootstrapEnabled) {
+            @Value("${app.admin.password:}") String adminPassword,
+            @Value("${app.admin.bootstrap-enabled:false}") boolean bootstrapEnabled) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.adminEmail = adminEmail;

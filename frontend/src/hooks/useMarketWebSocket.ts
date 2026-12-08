@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { Client, IMessage } from '@stomp/stompjs';
 import { MarketQuote } from '../api/market';
+import { resolveWsUrl } from '../utils/wsUrl';
 
 export interface LiveQuote extends MarketQuote {
   change?: number; // différence par rapport au prix précédent
@@ -75,9 +76,7 @@ export const useMarketWebSocket = (options?: UseMarketWebSocketOptions) => {
   }, []);
 
   useEffect(() => {
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname || 'localhost';
-    const wsUrl = `${protocol}//${host}:8081/ws`;
+    const wsUrl = resolveWsUrl();
 
     const client = new Client({
       brokerURL: wsUrl,

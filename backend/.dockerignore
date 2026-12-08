@@ -1,0 +1,12 @@
+target/
+.idea/
+.vscode/
+.git/
+*.iml
+*.log
+.env
+.env.*
+!.env.example
+!.env.production.example
+Dockerfile
+.dockerignore

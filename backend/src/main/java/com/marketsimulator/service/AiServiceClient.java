@@ -3,6 +3,7 @@ package com.marketsimulator.service;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
@@ -15,18 +16,41 @@ import java.util.*;
 @Slf4j
 public class AiServiceClient {
 
+    public static final String INTERNAL_TOKEN_HEADER = "X-Internal-Token";
+
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
     private final String aiServiceUrl;
+    private final String aiServiceToken;
 
     public AiServiceClient(
             RestTemplate restTemplate,
             ObjectMapper objectMapper,
-            @Value("${app.ai-service.url:http://localhost:8090}") String aiServiceUrl
+            String aiServiceUrl
+    ) {
+        this(restTemplate, objectMapper, aiServiceUrl, "");
+    }
+
+    @Autowired
+    public AiServiceClient(
+            RestTemplate restTemplate,
+            ObjectMapper objectMapper,
+            @Value("${app.ai-service.url:http://localhost:8090}") String aiServiceUrl,
+            @Value("${app.ai-service.token:}") String aiServiceToken
     ) {
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper;
         this.aiServiceUrl = aiServiceUrl.replaceAll("/+$", "");
+        this.aiServiceToken = aiServiceToken != null ? aiServiceToken.trim() : "";
+    }
+
+    private HttpHeaders createJsonHeaders() {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        if (!aiServiceToken.isEmpty()) {
+            headers.set(INTERNAL_TOKEN_HEADER, aiServiceToken);
+        }
+        return headers;
     }
 
     public boolean isAvailable() {
@@ -56,8 +80,7 @@ public class AiServiceClient {
         body.put("rows", dataset);
         body.put("dataset", dataset);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = createJsonHeaders();
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
 
         try {
@@ -85,8 +108,7 @@ public class AiServiceClient {
         body.put("feature_keys", featureKeys);
         body.put("rows", rows);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = createJsonHeaders();
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
 
         try {
@@ -133,8 +155,7 @@ public class AiServiceClient {
         body.put("mode", mode);
         body.put("rows", rows);
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = createJsonHeaders();
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(body, headers);
 
         try {
@@ -165,8 +186,7 @@ public class AiServiceClient {
     public com.marketsimulator.dto.SentimentAnalyzeResponse analyzeSentiment(com.marketsimulator.dto.SentimentAnalyzeRequest request) {
         String url = aiServiceUrl + "/sentiment/analyze";
 
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpHeaders headers = createJsonHeaders();
         HttpEntity<com.marketsimulator.dto.SentimentAnalyzeRequest> entity = new HttpEntity<>(request, headers);
 
         try {

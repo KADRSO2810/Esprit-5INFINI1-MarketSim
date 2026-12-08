@@ -62,7 +62,7 @@ export const StatCard: React.FC<StatCardProps> = ({
     />
 
     <div className="relative z-10 flex items-center justify-between gap-2 mb-1.5">
-      <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400 truncate">
+      <span className="text-[11px] font-medium uppercase tracking-wider text-ink-tertiary truncate">
         {label}
       </span>
       {Icon && (
@@ -73,11 +73,11 @@ export const StatCard: React.FC<StatCardProps> = ({
         </span>
       )}
     </div>
-    <div className="relative z-10 text-lg sm:text-xl font-bold font-mono tabular-nums text-white tracking-tight leading-snug">
+    <div className="relative z-10 text-lg sm:text-xl font-bold font-display tabular-nums text-ink-primary tracking-tight leading-snug">
       {value}
     </div>
     {subValue && (
-      <div className="relative z-10 text-[11px] font-mono tabular-nums text-slate-400 mt-1 truncate">
+      <div className="relative z-10 text-[11px] font-mono tabular-nums text-ink-tertiary mt-1 truncate">
         {subValue}
       </div>
     )}

@@ -1,0 +1,14 @@
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.models_cache/
+*.joblib
+*.pkl
+test_*.py
+.env
+.env.*
+.git/
+Dockerfile
+.dockerignore

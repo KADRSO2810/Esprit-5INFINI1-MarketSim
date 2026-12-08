@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Client, IMessage } from '@stomp/stompjs';
+import { resolveWsUrl } from '../utils/wsUrl';
 import {
   AtSign,
   Check,
@@ -111,9 +112,7 @@ export const MessagingPage: React.FC = () => {
   // Real-time STOMP WebSocket subscription
   useEffect(() => {
     if (!user?.id) return;
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname || 'localhost';
-    const wsUrl = `${protocol}//${host}:8081/ws`;
+    const wsUrl = resolveWsUrl();
 
     const client = new Client({
       brokerURL: wsUrl,

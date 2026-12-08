@@ -80,7 +80,7 @@ export const FinancialGlowCard: React.FC<FinancialGlowCardProps> = ({
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       onClick={onClick}
-      className={`relative overflow-hidden rounded-2xl bg-gradient-to-b from-[#101A2B] to-[#0B1220] p-5 transition-[border-color,box-shadow] duration-150 border shadow-panel ${
+      className={`relative overflow-hidden rounded-2xl bg-gradient-to-b from-surface-2 to-surface-1 p-5 transition-[border-color,box-shadow] duration-150 border shadow-elev-1 ${
         themeStyle.border
       } ${themeStyle.glow} ${animatedBorder ? 'glow-border-animated' : ''} ${
         interactive ? 'cursor-pointer' : ''

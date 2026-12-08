@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Client, IMessage } from '@stomp/stompjs';
+import { resolveWsUrl } from '../utils/wsUrl';
 import {
   ArrowLeft,
   Copy,
@@ -140,9 +141,7 @@ export const FlashCrashArenaPage: React.FC = () => {
   useEffect(() => {
     if (!room?.roomCode) return;
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname || 'localhost';
-    const wsUrl = `${protocol}//${host}:8081/ws`;
+    const wsUrl = resolveWsUrl();
 
     const client = new Client({
       brokerURL: wsUrl,

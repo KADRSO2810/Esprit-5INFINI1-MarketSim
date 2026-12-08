@@ -1,0 +1,24 @@
+{
+  "name": "MarketSim Quant — Simulateur de Trading & IA Financière",
+  "short_name": "MarketSim",
+  "description": "Simulateur de trading gratuit en français avec cours réels, backtesting quantitatif, stress testing bancaire IA (SHAP), laboratoire actuariel et académie financière.",
+  "lang": "fr",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#060A13",
+  "theme_color": "#060A13",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useAuth } from '../../context/AuthContext';
-import { useTheme } from '../../context/ThemeContext';
 import {
   CommandPalette,
   LivePulseDot,
@@ -49,6 +48,7 @@ import {
   UserPreferences,
   UserSettingsModal,
 } from '../settings/UserSettingsModal';
+import { Seo } from '../seo/Seo';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -179,7 +179,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   maxWidthClass = 'max-w-[1680px]',
 }) => {
   const { user, logout } = useAuth();
-  const { isDark } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
   const { isTransitioning } = usePageTransition();
@@ -242,11 +241,7 @@ export const AppShell: React.FC<AppShellProps> = ({
     const isCompact = collapsed && !isMobile;
 
     return (
-      <div
-        className={`flex flex-col h-full border-r border-subtle select-none transition-colors duration-200 ${
-          isDark ? 'bg-[#0B1220]/96' : 'bg-white/96'
-        }`}
-      >
+      <div className="flex flex-col h-full border-r border-subtle select-none transition-colors duration-200 bg-surface-1/95">
         {/* Brand Header */}
         <div
           className={`h-14 flex items-center border-b border-subtle px-3.5 ${
@@ -438,10 +433,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   return (
     <div
-      className={`min-h-screen flex bg-transparent transition-colors duration-300 ${
-        isDark ? 'text-slate-100' : 'text-slate-900'
-      }`}
+      className="min-h-screen flex bg-transparent text-ink-primary transition-colors duration-300"
     >
+      <Seo
+        title={`${title} — MarketSim Quant`}
+        description="Espace applicatif privé MarketSim Quant — salle de marché simulée et analyse quantitative."
+        noIndex
+      />
       {/* Desktop Sticky Sidebar */}
       <aside
         className={`hidden lg:block shrink-0 sticky top-0 h-screen transition-[width] duration-200 ease-out z-30 ${

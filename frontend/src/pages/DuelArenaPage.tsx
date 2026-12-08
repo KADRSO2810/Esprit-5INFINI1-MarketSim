@@ -2158,34 +2158,40 @@ export const DuelArenaPage: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* LIEN RÉSEAU WI-FI POUR LE PC DE L'AMI */}
+                  {/* LIEN PUBLIC PARTAGEABLE (si VITE_SITE_URL est défini et différent de l'origine locale) */}
                   {(() => {
-                    const lanIp = '10.174.80.50';
-                    const wifiInviteUrl = custom1v1InviteUrl
-                      ? custom1v1InviteUrl.replace(/localhost(:\d+)?/i, `${lanIp}$1`).replace(/127\.0\.0\.1(:\d+)?/i, `${lanIp}$1`)
-                      : '';
+                    const configuredSiteUrl = (
+                      (import.meta.env.VITE_SITE_URL as string | undefined)?.trim() || ''
+                    ).replace(/\/+$/, '');
+                    const publicInviteUrl =
+                      configuredSiteUrl && custom1v1InviteUrl
+                        ? custom1v1InviteUrl.replace(/^https?:\/\/[^/]+/i, configuredSiteUrl)
+                        : '';
+                    if (!publicInviteUrl || publicInviteUrl === custom1v1InviteUrl) {
+                      return null;
+                    }
                     return (
                       <div className="space-y-1 pt-1">
                         <span className="text-[10px] text-amber-300 font-bold flex items-center gap-1">
-                          🌐 Lien Réseau Wi-Fi (Pour le PC de votre ami connecté au même Wi-Fi) :
+                          🌐 Lien Public (À partager directement avec votre ami) :
                         </span>
                         <div className="bg-slate-950 border border-amber-500/40 rounded-xl p-2.5 flex items-center justify-between gap-2 shadow-inner">
                           <input
                             type="text"
                             readOnly
-                            value={wifiInviteUrl}
+                            value={publicInviteUrl}
                             className="bg-transparent text-xs font-mono text-amber-300 w-full focus:outline-none select-all truncate"
                           />
                           <button
                             onClick={() => {
-                              if (wifiInviteUrl) navigator.clipboard.writeText(wifiInviteUrl);
+                              if (publicInviteUrl) navigator.clipboard.writeText(publicInviteUrl);
                               setCopiedWifi1v1(true);
                               setTimeout(() => setCopiedWifi1v1(false), 2500);
                             }}
                             className="px-3 py-1.5 bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 text-xs font-bold rounded-lg flex items-center gap-1 shrink-0 transition-colors"
                           >
                             {copiedWifi1v1 ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                            {copiedWifi1v1 ? 'Copié !' : 'Copier Lien Wi-Fi'}
+                            {copiedWifi1v1 ? 'Copié !' : 'Copier Lien Public'}
                           </button>
                         </div>
                       </div>

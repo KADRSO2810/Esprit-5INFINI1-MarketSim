@@ -18,6 +18,8 @@ import {
   useAuthTransition,
 } from '../components/auth';
 import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
+import { Seo } from '../components/seo/Seo';
+import landingData from '../content/landingData.json';
 import {
   TrendingUp,
   Lock,
@@ -106,7 +108,12 @@ export const Login: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#070B14] flex relative overflow-hidden">
+    <div className="min-h-screen bg-surface-0 flex relative overflow-hidden">
+      <Seo
+        title={landingData.seo.login.title}
+        description={landingData.seo.login.description}
+        canonicalPath="/login"
+      />
       {/* Cinematic animated candlestick chart & institutional atmosphere */}
       <CinematicLoginBackground />
 

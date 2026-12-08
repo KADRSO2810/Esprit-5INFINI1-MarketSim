@@ -213,11 +213,7 @@ export const PhysicalWalletView: React.FC<PhysicalWalletViewProps> = ({
       />
 
       {/* Top Physical Wallet Spine / Clasp Bar */}
-      <div
-        className={`relative z-10 px-4 sm:px-5 py-3 border-b flex flex-wrap items-center justify-between gap-3 ${
-          isDark ? 'border-white/10 bg-[#0D1524]/80' : 'border-slate-200 bg-slate-900 text-white'
-        }`}
-      >
+      <div className="relative z-10 px-4 sm:px-5 py-3 border-b border-subtle bg-surface-2/85 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -269,9 +265,9 @@ export const PhysicalWalletView: React.FC<PhysicalWalletViewProps> = ({
 
         {/* Summary Badges */}
         <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-          <div className="px-2.5 py-1 rounded-lg bg-black/30 border border-white/10">
-            <span className="text-slate-400 mr-1.5">Equity</span>
-            <strong className="text-white tabular-nums">
+          <div className="px-2.5 py-1 rounded-lg bg-surface-3/80 border border-subtle">
+            <span className="text-ink-tertiary mr-1.5">Equity</span>
+            <strong className="text-ink-primary tabular-nums">
               <AnimatedNumber value={equity} format={(v) => fmtUsd(v)} />
             </strong>
           </div>

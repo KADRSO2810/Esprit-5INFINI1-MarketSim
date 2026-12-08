@@ -1,0 +1,152 @@
+{
+  "brand": {
+    "name": "MarketSim",
+    "fullName": "MarketSim Quant",
+    "tagline": "Simulateur de trading temps réel & laboratoire d’analyse financière par IA",
+    "defaultSiteUrl": "https://marketsim.pages.dev",
+    "ogImagePath": "/og-image.png",
+    "ogImageAlt": "MarketSim Quant — Simulateur de trading temps réel, backtesting quantitatif et analyse financière par IA"
+  },
+  "seo": {
+    "home": {
+      "title": "MarketSim — Simulateur de trading & analyse financière IA",
+      "description": "Simulateur de trading gratuit en français : 100 000 $ virtuels, cours temps réel, backtesting, stress testing IA (SHAP), actuariat et arènes de krachs.",
+      "keywords": "simulateur de trading gratuit, paper trading temps réel, backtesting stratégie gratuit, simulateur bourse IA, stress testing bancaire SHAP, laboratoire actuariel, académie financière"
+    },
+    "privacy": {
+      "title": "Politique de confidentialité — MarketSim Quant",
+      "description": "Politique de confidentialité de MarketSim Quant : données collectées (email, pseudo, Google OAuth), chiffrement BCrypt et suppression de compte."
+    },
+    "login": {
+      "title": "Connexion — MarketSim Quant",
+      "description": "Connectez-vous à votre salle de marché virtuelle MarketSim Quant pour accéder au terminal temps réel, au backtesting et aux outils d’analyse IA."
+    },
+    "register": {
+      "title": "Créer un compte gratuit — MarketSim Quant",
+      "description": "Inscrivez-vous gratuitement sur MarketSim Quant et démarrez le paper trading en temps réel avec 100 000 $ virtuels, sans carte bancaire."
+    }
+  },
+  "hero": {
+    "badge": "Plateforme pédagogique 100 % gratuite · Sans carte bancaire",
+    "h1": "MarketSim — Simulateur de trading et d’analyse financière par IA",
+    "subtitle": "Entraînez-vous sur un terminal de salle de marché en temps réel avec 100 000 $ virtuels : paper trading multi-actifs, backtesting quantitatif, stress testing bancaire explicable (SHAP), sentiment FinBERT, actuariat et arènes de krachs historiques.",
+    "primaryCta": "Créer un compte gratuit",
+    "secondaryCta": "Se connecter",
+    "authenticatedCta": "Ouvrir le terminal live",
+    "stats": [
+      { "value": "100 000 $", "label": "Capital virtuel initial" },
+      { "value": "Multi-actifs", "label": "Actions US, Crypto, Forex & Matières premières" },
+      { "value": "IA Explicable", "label": "FinBERT, XGBoost & valeurs SHAP" },
+      { "value": "0 €", "label": "Accès gratuit sans risque réel" }
+    ]
+  },
+  "featuresSection": {
+    "eyebrow": "Écosystème Quantitatif Complet",
+    "title": "Sept modules professionnels réunis dans une seule salle de marché",
+    "subtitle": "Conçu pour les étudiants en finance, développeurs quantitatifs et passionnés des marchés souhaitant pratiquer l’exécution, la gestion du risque et l’analyse IA sans exposer d’argent réel."
+  },
+  "features": [
+    {
+      "id": "terminal",
+      "category": "Trading & Exécution",
+      "title": "Terminal Live Temps Réel & Paper Trading",
+      "description": "Suivez les cours en direct via WebSocket (Actions US, Crypto, Forex, Obligations et Matières premières), passez des ordres au marché ou limites et pilotez votre portefeuille virtuel de 100 000 $ avec calcul instantané du P&L."
+    },
+    {
+      "id": "signals",
+      "category": "Intelligence Artificielle",
+      "title": "Signaux Experts IA & Analyse FinBERT",
+      "description": "Combinez indicateurs techniques et analyse de sentiment financier par IA (FinBERT) sur l’actualité économique en continu pour décrypter le biais haussier ou baissier de chaque actif."
+    },
+    {
+      "id": "backtesting",
+      "category": "Stratégies Quantitatives",
+      "title": "Backtesting & Strategy Lab Gratuit",
+      "description": "Testez et comparez vos règles de trading (SMA, RSI, MACD, Breakout) sur l’historique des prix. Mesurez le ratio de Sharpe, le drawdown maximal, le taux de réussite et la courbe d’équité avant toute prise de position."
+    },
+    {
+      "id": "stress",
+      "category": "Risque Bancaire",
+      "title": "AI Stress Testing & Explicabilité SHAP",
+      "description": "Simulez des chocs macroéconomiques (taux, inflation, récession) sur un portefeuille bancaire et visualisez l’impact de chaque variable grâce aux explications locales SHAP générées par notre microservice Python ML."
+    },
+    {
+      "id": "actuary",
+      "category": "Actuariat & Assurance",
+      "title": "Laboratoire Actuariel Interactif",
+      "description": "Calculez des primes pures, réserves mathématiques, probabilités de survie et simulations de solvabilité à partir de tables actuarielles réalistes avec formules mathématiques détaillées."
+    },
+    {
+      "id": "academy",
+      "category": "Formation & Veille",
+      "title": "Académie Financière & Gazette des Marchés",
+      "description": "Progressez étape par étape grâce aux modules de cours, quiz interactifs, certificats téléchargeables et à la Gazette quotidienne synthétisant les événements macroéconomiques clés."
+    },
+    {
+      "id": "arena",
+      "category": "Simulation & Défis",
+      "title": "Flash Crash Arena (1970–2023) & Duels 1v1",
+      "description": "Replongez au cœur des grands krachs historiques en vitesse accélérée ou affrontez un autre trader en Blind Replay 1v1 sur des données anonymisées pour évaluer votre discipline sous pression."
+    }
+  ],
+  "howItWorks": {
+    "eyebrow": "Démarrage Immédiat",
+    "title": "Comment fonctionne MarketSim Quant ?",
+    "steps": [
+      {
+        "step": "01",
+        "title": "Créez votre compte gratuit en 30 secondes",
+        "description": "Inscrivez-vous par email ou avec Google OAuth sans carte bancaire. Votre portefeuille virtuel de 100 000 $ est immédiatement crédité."
+      },
+      {
+        "step": "02",
+        "title": "Analysez les marchés en temps réel avec l’IA",
+        "description": "Ouvrez le Terminal Live, consultez les signaux techniques, le sentiment FinBERT, les fondamentaux d’entreprise et la Gazette des Marchés."
+      },
+      {
+        "step": "03",
+        "title": "Backtestez, simulez et progressez sans risque",
+        "description": "Validez vos stratégies dans le Strategy Lab, testez votre résistance dans la Flash Crash Arena et validez vos certificats à l’Académie."
+      }
+    ]
+  },
+  "faq": {
+    "eyebrow": "Questions Fréquentes",
+    "title": "Tout savoir sur le simulateur de trading MarketSim",
+    "items": [
+      {
+        "question": "MarketSim est-il vraiment gratuit et sans argent réel ?",
+        "answer": "Oui. MarketSim est une plateforme 100 % gratuite et strictement pédagogique. Aucun dépôt bancaire ni argent réel n’est accepté : vous tradez exclusivement avec un capital virtuel de 100 000 $."
+      },
+      {
+        "question": "Quelle est la différence entre ce simulateur de paper trading et un courtier ?",
+        "answer": "Un courtier exécute des ordres réels sur les bourses avec votre propre argent. MarketSim reproduit les conditions d’une salle de marché (cours temps réel, carnet d’ordres, frais simulés, gestion de portefeuille) uniquement pour apprendre, expérimenter des stratégies et comprendre le risque financier."
+      },
+      {
+        "question": "Quels actifs puis-je trader et analyser sur MarketSim ?",
+        "answer": "Vous pouvez suivre et simuler des opérations sur les grandes actions américaines, les cryptomonnaies en flux temps réel, les paires Forex, les obligations souveraines et les matières premières (or, pétrole, argent)."
+      },
+      {
+        "question": "Comment fonctionnent le backtesting et l’IA explicable (SHAP & FinBERT) ?",
+        "answer": "Le module de backtesting rejoue vos stratégies (moyennes mobiles SMA, RSI, MACD) sur des séries historiques pour calculer rendement, drawdown et ratio de Sharpe. Le microservice IA Python calcule le sentiment des actualités (FinBERT) et les stress tests bancaires avec contribution de chaque variable via SHAP."
+      },
+      {
+        "question": "Faut-il installer un logiciel pour utiliser MarketSim Quant ?",
+        "answer": "Non. MarketSim fonctionne directement dans votre navigateur web sur ordinateur, tablette ou mobile, avec un mode sombre Quantum Glass et un mode clair haute lisibilité."
+      },
+      {
+        "question": "Comment sont protégées mes données personnelles ?",
+        "answer": "Nous collectons uniquement les informations nécessaires à votre compte (adresse email, pseudonyme unique et profil Google OAuth si utilisé). Les mots de passe sont hachés avec BCrypt et aucune donnée n’est vendue à des tiers. Consultez notre politique de confidentialité pour plus de détails."
+      }
+    ]
+  },
+  "bottomCta": {
+    "title": "Prêt à explorer la salle de marché MarketSim Quant ?",
+    "subtitle": "Ouvrez votre espace gratuit en quelques secondes et testez vos premières stratégies de paper trading, backtesting et stress testing IA.",
+    "primaryCta": "Démarrer gratuitement",
+    "secondaryCta": "Déjà inscrit ? Connexion"
+  },
+  "footer": {
+    "disclaimer": "Avertissement pédagogique : MarketSim Quant est un simulateur de trading et d’analyse financière à vocation éducative. Aucun argent réel n’est engagé et les indicateurs, scores IA ou simulations présentés ne constituent pas un conseil en investissement financier."
+  }
+}

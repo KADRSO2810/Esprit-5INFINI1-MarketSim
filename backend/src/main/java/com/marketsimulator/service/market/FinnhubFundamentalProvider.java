@@ -25,7 +25,7 @@ public class FinnhubFundamentalProvider {
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
 
-    @Value("${app.finnhub.api-key:db6bck9r01qmd5lj8b6gdb6bck9r01qmd5lj8b70}")
+    @Value("${app.finnhub.api-key:}")
     private String apiKey;
 
     private static final String FINNHUB_BASE = "https://finnhub.io/api/v1";

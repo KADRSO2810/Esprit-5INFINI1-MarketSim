@@ -90,7 +90,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
         if (active) {
           setConfig({
             googleClientId: (import.meta.env.VITE_GOOGLE_CLIENT_ID as string) || '',
-            googleDevFallbackEnabled: true,
+            googleDevFallbackEnabled: false,
             smtpConfigured: false,
           });
         }

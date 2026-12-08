@@ -27,7 +27,7 @@ public class CommodityMarketService {
             .connectTimeout(Duration.ofSeconds(6))
             .build();
 
-    @Value("${app.finnhub.api-key:db6bck9r01qmd5lj8b6gdb6bck9r01qmd5lj8b70}")
+    @Value("${app.finnhub.api-key:}")
     private String finnhubApiKey;
 
     private static final String FINNHUB_BASE = "https://finnhub.io/api/v1";

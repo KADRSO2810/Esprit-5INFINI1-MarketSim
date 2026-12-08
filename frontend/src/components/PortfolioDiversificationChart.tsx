@@ -173,7 +173,7 @@ export const PortfolioDiversificationChart: React.FC<PortfolioDiversificationCha
 
         {/* Scope Toggle */}
         <div className="flex items-center gap-2">
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-black/30 border border-white/15">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-surface-2/90 border border-subtle">
             {[
               { id: true, label: 'Avec Liquidités' },
               { id: false, label: 'Hors Liquidités' },

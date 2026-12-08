@@ -1,0 +1,12 @@
+# MarketSim Quant — Directives d'indexation robots.txt
+User-agent: *
+Allow: /
+Allow: /privacy
+Allow: /login
+Allow: /register
+Disallow: /app
+Disallow: /app/
+Disallow: /admin
+Disallow: /api/
+
+Sitemap: https://marketsim.pages.dev/sitemap.xml

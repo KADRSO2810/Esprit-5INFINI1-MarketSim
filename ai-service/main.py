@@ -1,7 +1,9 @@
 import base64
+import hmac
 import io
+import os
 from typing import List, Dict, Any, Optional
-from fastapi import FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, ConfigDict
 import numpy as np
@@ -26,12 +28,46 @@ app = FastAPI(
     version="2.1.0"
 )
 
+def _resolve_cors_origins() -> List[str]:
+    raw = os.getenv(
+        "AI_CORS_ALLOWED_ORIGINS",
+        "http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173",
+    )
+    return [o.strip() for o in raw.split(",") if o.strip() and o.strip() != "*"]
+
+
+def _resolve_n_jobs() -> int:
+    try:
+        return max(1, int(os.getenv("AI_N_JOBS", "2")))
+    except ValueError:
+        return 2
+
+
+def verify_internal_token(
+    x_internal_token: Optional[str] = Header(default=None, alias="X-Internal-Token")
+) -> None:
+    """
+    Protège les endpoints d'inférence/entraînement contre tout appel public direct.
+    Si AI_SERVICE_TOKEN est vide (dev local), la vérification est ignorée pour préserver
+    la rétro-compatibilité locale.
+    """
+    expected = os.getenv("AI_SERVICE_TOKEN", "").strip()
+    if not expected:
+        return
+    provided = (x_internal_token or "").strip()
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Accès refusé : jeton interne X-Internal-Token manquant ou invalide.",
+        )
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_resolve_cors_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Internal-Token"],
 )
 
 # ── Supported ML Regressors Factory ───────────────────────────────────────────
@@ -77,7 +113,7 @@ def build_regressor(model_type: str):
             max_depth=8,
             min_samples_leaf=2,
             random_state=42,
-            n_jobs=-1,
+            n_jobs=_resolve_n_jobs(),
         )
     if model_type == "GRADIENT_BOOSTING":
         return GradientBoostingRegressor(
@@ -98,7 +134,7 @@ def build_regressor(model_type: str):
             max_depth=8,
             min_samples_leaf=2,
             random_state=42,
-            n_jobs=-1,
+            n_jobs=_resolve_n_jobs(),
         )
     if model_type == "ELASTIC_NET":
         return Pipeline([
@@ -168,6 +204,15 @@ class ExplainRequest(BaseModel):
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
 
+@app.get("/")
+def root():
+    return {
+        "service": "MarketSim Quant AI Stress & Sentiment Engine",
+        "status": "UP",
+        "health": "/health",
+        "version": "2.1.0",
+    }
+
 @app.get("/health")
 def health():
     return {
@@ -175,10 +220,11 @@ def health():
         "service": "ai-stress-testing",
         "stateless": True,
         "version": "2.1.0",
+        "token_protected": bool(os.getenv("AI_SERVICE_TOKEN", "").strip()),
         "supported_models": ["RANDOM_FOREST", "GRADIENT_BOOSTING", "RIDGE", "EXTRA_TREES", "ELASTIC_NET"],
     }
 
-@app.post("/train", response_model=TrainResponse)
+@app.post("/train", response_model=TrainResponse, dependencies=[Depends(verify_internal_token)])
 def train_model(req: TrainRequest):
     if not req.rows or len(req.rows) < 3:
         raise HTTPException(
@@ -251,7 +297,7 @@ def train_model(req: TrainRequest):
         featureImportance=feat_imp,
     )
 
-@app.post("/predict", response_model=PredictResponse)
+@app.post("/predict", response_model=PredictResponse, dependencies=[Depends(verify_internal_token)])
 def predict(req: PredictRequest):
     if not req.model_artifact_b64:
         raise HTTPException(
@@ -287,7 +333,7 @@ def predict(req: PredictRequest):
     ]
     return PredictResponse(predictions=items)
 
-@app.post("/explain")
+@app.post("/explain", dependencies=[Depends(verify_internal_token)])
 def explain(req: ExplainRequest):
     if not req.model_artifact_b64:
         raise HTTPException(
@@ -340,7 +386,7 @@ class SentimentResultItem(BaseModel):
 class SentimentAnalyzeResponse(BaseModel):
     results: List[SentimentResultItem]
 
-@app.post("/sentiment/analyze", response_model=SentimentAnalyzeResponse)
+@app.post("/sentiment/analyze", response_model=SentimentAnalyzeResponse, dependencies=[Depends(verify_internal_token)])
 def analyze_sentiment_endpoint(req: SentimentAnalyzeRequest):
     if not req.items:
         return SentimentAnalyzeResponse(results=[])

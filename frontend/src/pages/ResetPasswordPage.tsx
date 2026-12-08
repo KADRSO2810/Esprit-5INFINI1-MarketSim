@@ -16,6 +16,7 @@ import axios from 'axios';
 import { resetPassword } from '../api/auth';
 import { CinematicLoginBackground } from '../components/auth';
 import { OrbitalSpinner, StatusAlert, ThemeToggle, useToast } from '../components/ui';
+import { Seo } from '../components/seo/Seo';
 
 export const ResetPasswordPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -75,6 +76,11 @@ export const ResetPasswordPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#070B14] flex flex-col justify-center py-12 px-4 sm:px-6 relative overflow-hidden">
+      <Seo
+        title="Réinitialiser le mot de passe — MarketSim Quant"
+        description="Définissez un nouveau mot de passe pour votre compte MarketSim Quant."
+        noIndex
+      />
       <CinematicLoginBackground />
       <div className="fixed top-4 right-4 z-30">
         <ThemeToggle compact />

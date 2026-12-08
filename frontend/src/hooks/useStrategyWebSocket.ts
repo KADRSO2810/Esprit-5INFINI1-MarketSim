@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { Client, IMessage } from '@stomp/stompjs';
 import { StrategySignal } from '../api/strategies';
+import { resolveWsUrl } from '../utils/wsUrl';
 
 export const useStrategyWebSocket = (strategyId: number | null) => {
   const [latestSignal, setLatestSignal] = useState<StrategySignal | null>(null);
@@ -12,9 +13,7 @@ export const useStrategyWebSocket = (strategyId: number | null) => {
   useEffect(() => {
     if (!strategyId) return;
 
-    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const host = window.location.hostname || 'localhost';
-    const wsUrl = `${protocol}//${host}:8081/ws`;
+    const wsUrl = resolveWsUrl();
 
     const client = new Client({
       brokerURL: wsUrl,

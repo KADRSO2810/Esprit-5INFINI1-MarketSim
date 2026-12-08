@@ -1,0 +1,2 @@
+# Cloudflare Pages SPA fallback : évite les 404 lors du rafraîchissement de /app/*
+/*    /index.html   200

@@ -10,6 +10,8 @@ import {
   useAuthTransition,
 } from '../components/auth';
 import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
+import { Seo } from '../components/seo/Seo';
+import landingData from '../content/landingData.json';
 import {
   TrendingUp,
   Lock,
@@ -151,6 +153,11 @@ export const Register: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#070B14] flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8 relative overflow-hidden">
+      <Seo
+        title={landingData.seo.register.title}
+        description={landingData.seo.register.description}
+        canonicalPath="/register"
+      />
       <CinematicLoginBackground />
 
       <div className="fixed top-4 right-4 z-30">

@@ -5,6 +5,7 @@ import axios from 'axios';
 import { verifyEmailToken } from '../api/auth';
 import { CinematicLoginBackground } from '../components/auth';
 import { OrbitalSpinner, ThemeToggle } from '../components/ui';
+import { Seo } from '../components/seo/Seo';
 
 export const VerifyEmailPage: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -35,6 +36,11 @@ export const VerifyEmailPage: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#070B14] flex flex-col justify-center py-12 px-4 relative overflow-hidden">
+      <Seo
+        title="Confirmation d'adresse email — MarketSim Quant"
+        description="Validation de votre adresse email MarketSim Quant."
+        noIndex
+      />
       <CinematicLoginBackground />
       <div className="fixed top-4 right-4 z-30">
         <ThemeToggle compact />
