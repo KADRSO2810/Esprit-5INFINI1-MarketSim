@@ -102,6 +102,40 @@ public final class AccountSecurityDtos {
     @Builder
     @NoArgsConstructor
     @AllArgsConstructor
+    public static class GooglePasswordResetVerifyRequest {
+        private String idToken;
+        private String devGoogleEmail;
+        private String devGoogleName;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class GooglePasswordResetVerifyResponse {
+        private String resetToken;
+        private String email;
+        private String pseudo;
+        private String displayName;
+        private String message;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class GoogleResetPasswordDirectRequest {
+        private String idToken;
+        private String devGoogleEmail;
+        private String devGoogleName;
+        private String newPassword;
+        private String confirmPassword;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
     public static class SimpleMessageResponse {
         private boolean success;
         private String message;

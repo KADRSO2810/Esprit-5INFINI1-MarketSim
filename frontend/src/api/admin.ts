@@ -6,11 +6,20 @@ export interface UserSummary {
   email: string;
   pseudo?: string;
   role: 'USER' | 'ADMIN';
+  authProvider?: string;
+  banned?: boolean;
+  bannedAt?: string | null;
+  bannedUntil?: string | null;
+  banReason?: string | null;
+  lastKickedAt?: string | null;
+  lastKickReason?: string | null;
+  tokenVersion?: number;
   createdAt?: string;
 }
 
 export interface PlatformOverview {
   totalUsers: number;
+  bannedUsers?: number;
   totalPortfolios: number;
   totalTrades: number;
   totalStressRuns: number;
@@ -85,6 +94,29 @@ export const adminApi = {
 
   updateUserRole: async (userId: number, role: 'USER' | 'ADMIN'): Promise<UserSummary> => {
     const res = await api.put<UserSummary>(`/api/admin/platform/users/${userId}/role?role=${role}`);
+    return res.data;
+  },
+
+  kickUser: async (userId: number, reason?: string): Promise<UserSummary> => {
+    const res = await api.post<UserSummary>(`/api/admin/platform/users/${userId}/kick`, {
+      reason: reason?.trim() || undefined,
+    });
+    return res.data;
+  },
+
+  banUser: async (
+    userId: number,
+    payload: { reason?: string; durationHours?: number | null }
+  ): Promise<UserSummary> => {
+    const res = await api.post<UserSummary>(`/api/admin/platform/users/${userId}/ban`, {
+      reason: payload.reason?.trim() || undefined,
+      durationHours: payload.durationHours ?? null,
+    });
+    return res.data;
+  },
+
+  unbanUser: async (userId: number): Promise<UserSummary> => {
+    const res = await api.post<UserSummary>(`/api/admin/platform/users/${userId}/unban`);
     return res.data;
   },
 

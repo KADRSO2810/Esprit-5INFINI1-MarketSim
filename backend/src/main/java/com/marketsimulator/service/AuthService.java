@@ -7,6 +7,7 @@ import com.marketsimulator.dto.LoginRequest;
 import com.marketsimulator.dto.LoginResponse;
 import com.marketsimulator.dto.RegisterRequest;
 import com.marketsimulator.dto.RegisterResponse;
+import com.marketsimulator.exception.AccountBannedException;
 import com.marketsimulator.exception.EmailAlreadyExistsException;
 import com.marketsimulator.repository.EmailVerificationTokenRepository;
 import com.marketsimulator.repository.UserRepository;
@@ -145,8 +146,29 @@ public class AuthService {
         User user = userRepository.findByEmail(normalizedEmail)
                 .orElseThrow(() -> new IllegalArgumentException("Utilisateur introuvable"));
 
-        String token = jwtTokenProvider.generateToken(user.getEmail(), user.getRole().name());
+        if (user.isCurrentlyBanned()) {
+            throw new AccountBannedException(user.buildBanNoticeMessage());
+        }
+        if (Boolean.TRUE.equals(user.getBanned())) {
+            // Ban temporaire expiré -> réactivation automatique propre
+            user.setBanned(false);
+            user.setBannedAt(null);
+            user.setBannedUntil(null);
+            user.setBanReason(null);
+            user.setBannedByEmail(null);
+            userRepository.save(user);
+        }
+
+        String token = jwtTokenProvider.generateToken(user.getEmail(), user.getRole().name(), user.safeTokenVersion());
         log.info("Connexion réussie pour l'utilisateur {}", user.getEmail());
+
+        if (marketSimMailService != null && user.getId() != null) {
+            try {
+                marketSimMailService.sendLoginWelcomeAsync(user.getId(), "Email & Mot de passe");
+            } catch (Exception ex) {
+                log.warn("Envoi email de bienvenue au login ignoré pour {}: {}", user.getEmail(), ex.getMessage());
+            }
+        }
 
         return LoginResponse.builder()
                 .accessToken(token)

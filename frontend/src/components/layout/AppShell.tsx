@@ -49,6 +49,7 @@ import {
   UserSettingsModal,
 } from '../settings/UserSettingsModal';
 import { Seo } from '../seo/Seo';
+import { useModerationListener } from '../../hooks/useModerationListener';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -182,6 +183,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   const location = useLocation();
   const navigate = useNavigate();
   const { isTransitioning } = usePageTransition();
+  useModerationListener();
 
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     return localStorage.getItem('sidebar_collapsed') === 'true';

@@ -56,6 +56,20 @@ public class AccountSecurityController {
         return ResponseEntity.ok(accountSecurityService.resendVerificationEmail(userDetails.getUsername()));
     }
 
+    @Operation(summary = "Vérifier l'identité via Google OAuth pour réinitialiser son mot de passe")
+    @PostMapping("/forgot-password/google")
+    public ResponseEntity<GooglePasswordResetVerifyResponse> verifyGoogleForPasswordReset(
+            @RequestBody GooglePasswordResetVerifyRequest request) {
+        return ResponseEntity.ok(accountSecurityService.verifyGoogleForPasswordReset(request));
+    }
+
+    @Operation(summary = "Réinitialiser directement le mot de passe après vérification Google OAuth")
+    @PostMapping("/reset-password/google")
+    public ResponseEntity<SimpleMessageResponse> resetPasswordWithGoogle(
+            @RequestBody GoogleResetPasswordDirectRequest request) {
+        return ResponseEntity.ok(accountSecurityService.resetPasswordWithGoogle(request));
+    }
+
     @Operation(summary = "Connexion ou inscription avec Google OAuth (avec choix obligatoire d'un @pseudo unique)")
     @PostMapping("/google")
     public ResponseEntity<GoogleLoginResponse> loginWithGoogle(@RequestBody GoogleLoginRequest request) {

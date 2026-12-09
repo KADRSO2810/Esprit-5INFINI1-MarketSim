@@ -25,12 +25,17 @@ public class JwtTokenProvider {
     }
 
     public String generateToken(String email, String role) {
+        return generateToken(email, role, 0);
+    }
+
+    public String generateToken(String email, String role, int tokenVersion) {
         Date now = new Date();
         Date expiryDate = new Date(now.getTime() + expirationMs);
 
         return Jwts.builder()
                 .subject(email)
                 .claim("role", role)
+                .claim("tv", tokenVersion)
                 .issuedAt(now)
                 .expiration(expiryDate)
                 .signWith(key)
@@ -38,13 +43,32 @@ public class JwtTokenProvider {
     }
 
     public String getEmailFromToken(String token) {
-        Claims claims = Jwts.parser()
+        Claims claims = parseClaims(token);
+        return claims.getSubject();
+    }
+
+    public int getTokenVersionFromToken(String token) {
+        try {
+            Claims claims = parseClaims(token);
+            Object tv = claims.get("tv");
+            if (tv instanceof Number n) {
+                return n.intValue();
+            }
+            if (tv instanceof String s) {
+                return Integer.parseInt(s);
+            }
+        } catch (Exception ex) {
+            log.debug("Claim tv absent ou non numérique dans le JWT : {}", ex.getMessage());
+        }
+        return 0;
+    }
+
+    private Claims parseClaims(String token) {
+        return Jwts.parser()
                 .verifyWith(key)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-
-        return claims.getSubject();
     }
 
     public boolean validateToken(String token) {

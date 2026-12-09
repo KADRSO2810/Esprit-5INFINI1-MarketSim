@@ -25,6 +25,7 @@ export const ResetPasswordPage: React.FC = () => {
 
   const urlToken = searchParams.get('token') || '';
   const urlEmail = searchParams.get('email') || '';
+  const viaGoogle = searchParams.get('via') === 'google';
 
   const [email, setEmail] = useState(urlEmail);
   const [code, setCode] = useState('');
@@ -107,12 +108,23 @@ export const ResetPasswordPage: React.FC = () => {
             <div>
               <h1 className="text-lg font-bold text-white">Nouveau Mot de Passe</h1>
               <p className="text-xs text-slate-400">
-                {urlToken
+                {viaGoogle
+                  ? `Compte Google vérifié (${urlEmail}) · Définissez votre nouveau mot de passe.`
+                  : urlToken
                   ? 'Lien sécurisé détecté · Définissez votre nouveau mot de passe.'
                   : 'Saisissez votre email, le code à 6 chiffres et votre nouveau mot de passe.'}
               </p>
             </div>
           </div>
+
+          {viaGoogle && urlToken && !done && (
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 flex items-center gap-2.5 text-xs text-emerald-200">
+              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>
+                Identité vérifiée via Google pour <strong className="font-mono text-white">{urlEmail}</strong>.
+              </span>
+            </div>
+          )}
 
           {error && (
             <StatusAlert

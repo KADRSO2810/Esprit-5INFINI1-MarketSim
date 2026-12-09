@@ -13,6 +13,7 @@ import java.lang.reflect.Proxy;
 import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class AdminPlatformControllerTest {
 
@@ -89,5 +90,59 @@ class AdminPlatformControllerTest {
         PlatformOverviewDto.UserSummaryDto updated = response.getBody();
         assertThat(updated).isNotNull();
         assertThat(updated.getRole()).isEqualTo("ADMIN");
+    }
+
+    @Test
+    @DisplayName("Devrait expulser (Kick) un trader en incrémentant tokenVersion")
+    void shouldKickTraderAndIncrementTokenVersion() {
+        PlatformOverviewDto.UserKickRequest req = PlatformOverviewDto.UserKickRequest.builder()
+                .reason("Avertissement comportement")
+                .build();
+
+        ResponseEntity<PlatformOverviewDto.UserSummaryDto> response =
+                adminPlatformController.kickUser(2L, req);
+
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        PlatformOverviewDto.UserSummaryDto body = response.getBody();
+        assertThat(body).isNotNull();
+        assertThat(body.getTokenVersion()).isEqualTo(1);
+        assertThat(body.getLastKickReason()).isEqualTo("Avertissement comportement");
+        assertThat(body.getLastKickedAt()).isNotNull();
+        assertThat(body.isBanned()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Devrait bannir temporairement puis débannir un trader")
+    void shouldBanAndUnbanTrader() {
+        PlatformOverviewDto.UserBanRequest banReq = PlatformOverviewDto.UserBanRequest.builder()
+                .reason("Abus détecté")
+                .durationHours(24)
+                .build();
+
+        ResponseEntity<PlatformOverviewDto.UserSummaryDto> banRes =
+                adminPlatformController.banUser(2L, banReq);
+        assertThat(banRes.getBody()).isNotNull();
+        assertThat(banRes.getBody().isBanned()).isTrue();
+        assertThat(banRes.getBody().getBanReason()).isEqualTo("Abus détecté");
+        assertThat(banRes.getBody().getBannedUntil()).isNotNull();
+        assertThat(banRes.getBody().getTokenVersion()).isEqualTo(1);
+
+        ResponseEntity<PlatformOverviewDto.UserSummaryDto> unbanRes =
+                adminPlatformController.unbanUser(2L);
+        assertThat(unbanRes.getBody()).isNotNull();
+        assertThat(unbanRes.getBody().isBanned()).isFalse();
+        assertThat(unbanRes.getBody().getBanReason()).isNull();
+    }
+
+    @Test
+    @DisplayName("Devrait interdire de kick ou bannir un compte ADMIN")
+    void shouldForbidKickOrBanOnAdminAccount() {
+        assertThatThrownBy(() -> adminPlatformController.kickUser(1L, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("administrateur");
+
+        assertThatThrownBy(() -> adminPlatformController.banUser(1L, null))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("administrateur");
     }
 }

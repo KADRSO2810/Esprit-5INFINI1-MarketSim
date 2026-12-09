@@ -30,6 +30,12 @@ import {
   Sparkles,
   GraduationCap,
   MessageSquareWarning,
+  Ban,
+  UserX,
+  UserCheck,
+  Search,
+  X,
+  Clock,
 } from 'lucide-react';
 
 export const AdminPage: React.FC = () => {
@@ -51,6 +57,15 @@ export const AdminPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [updatingUserId, setUpdatingUserId] = useState<number | null>(null);
+  const [userSearch, setUserSearch] = useState<string>('');
+  const [userFilter, setUserFilter] = useState<'all' | 'active' | 'banned'>('all');
+  const [moderationModal, setModerationModal] = useState<{
+    action: 'kick' | 'ban';
+    target: UserSummary;
+  } | null>(null);
+  const [moderationReason, setModerationReason] = useState<string>('');
+  const [banDurationHours, setBanDurationHours] = useState<number | null>(null);
+  const [moderationSubmitting, setModerationSubmitting] = useState<boolean>(false);
 
   const fetchAdminData = async () => {
     try {
@@ -82,19 +97,99 @@ export const AdminPage: React.FC = () => {
     fetchAdminData();
   }, [user]);
 
-  const handleToggleRole = async (user: UserSummary) => {
-    const newRole = user.role === 'ADMIN' ? 'USER' : 'ADMIN';
+  const handleToggleRole = async (targetUser: UserSummary) => {
+    const newRole = targetUser.role === 'ADMIN' ? 'USER' : 'ADMIN';
     try {
-      setUpdatingUserId(user.id);
-      await adminApi.updateUserRole(user.id, newRole);
-      toast.success('Rôle mis à jour', `L'utilisateur ${user.email} est désormais ${newRole}.`);
-      setUsers(prev => prev.map(u => u.id === user.id ? { ...u, role: newRole } : u));
+      setUpdatingUserId(targetUser.id);
+      const updated = await adminApi.updateUserRole(targetUser.id, newRole);
+      toast.success('Rôle mis à jour', `L'utilisateur ${targetUser.email} est désormais ${newRole}.`);
+      setUsers(prev => prev.map(u => u.id === targetUser.id ? updated : u));
     } catch (err: any) {
-      toast.error('Erreur', err?.message || 'Impossible de modifier le rôle');
+      toast.error('Erreur', err?.response?.data?.message || err?.message || 'Impossible de modifier le rôle');
     } finally {
       setUpdatingUserId(null);
     }
   };
+
+  const openModerationModal = (action: 'kick' | 'ban', target: UserSummary) => {
+    setModerationModal({ action, target });
+    setModerationReason('');
+    setBanDurationHours(null);
+  };
+
+  const handleConfirmModeration = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!moderationModal) return;
+    const { action, target } = moderationModal;
+    try {
+      setModerationSubmitting(true);
+      setUpdatingUserId(target.id);
+      if (action === 'kick') {
+        const updated = await adminApi.kickUser(target.id, moderationReason);
+        setUsers(prev => prev.map(u => u.id === target.id ? updated : u));
+        toast.warning(
+          'Utilisateur expulsé (Kick)',
+          `@${target.pseudo || target.email} a été immédiatement déconnecté.`
+        );
+      } else {
+        const updated = await adminApi.banUser(target.id, {
+          reason: moderationReason,
+          durationHours: banDurationHours,
+        });
+        setUsers(prev => prev.map(u => u.id === target.id ? updated : u));
+        setOverview(prev =>
+          prev ? { ...prev, bannedUsers: (prev.bannedUsers ?? 0) + (target.banned ? 0 : 1) } : prev
+        );
+        toast.error(
+          'Utilisateur banni',
+          `@${target.pseudo || target.email} est suspendu (${
+            banDurationHours ? `${banDurationHours}h` : 'permanent'
+          }).`
+        );
+      }
+      setModerationModal(null);
+    } catch (err: any) {
+      toast.error(
+        'Action refusée',
+        err?.response?.data?.message || err?.message || 'Impossible d’appliquer cette action de modération.'
+      );
+    } finally {
+      setModerationSubmitting(false);
+      setUpdatingUserId(null);
+    }
+  };
+
+  const handleUnbanUser = async (target: UserSummary) => {
+    try {
+      setUpdatingUserId(target.id);
+      const updated = await adminApi.unbanUser(target.id);
+      setUsers(prev => prev.map(u => u.id === target.id ? updated : u));
+      setOverview(prev =>
+        prev ? { ...prev, bannedUsers: Math.max(0, (prev.bannedUsers ?? 1) - 1) } : prev
+      );
+      toast.success(
+        'Utilisateur débanni',
+        `@${target.pseudo || target.email} peut de nouveau accéder à MarketSim Quant.`
+      );
+    } catch (err: any) {
+      toast.error('Erreur', err?.response?.data?.message || err?.message || 'Impossible de débannir cet utilisateur.');
+    } finally {
+      setUpdatingUserId(null);
+    }
+  };
+
+  const bannedCount = users.filter(u => u.banned).length;
+  const filteredUsers = users.filter((u) => {
+    if (userFilter === 'banned' && !u.banned) return false;
+    if (userFilter === 'active' && u.banned) return false;
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      u.email.toLowerCase().includes(q) ||
+      (u.pseudo && u.pseudo.toLowerCase().includes(q)) ||
+      String(u.id) === q
+    );
+  });
 
   if (user && user.role !== 'ADMIN') {
     return (
@@ -342,21 +437,60 @@ export const AdminPage: React.FC = () => {
               </div>
             )}
 
-            {/* Gestion des Comptes Utilisateurs */}
+            {/* Gestion des Comptes Utilisateurs & Modération Kick/Ban */}
             <div className="rounded-3xl border border-slate-800 bg-[#0B1220] p-6 shadow-xl space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
                 <div>
                   <h3 className="text-base font-bold text-white flex items-center gap-2">
                     <Users className="h-5 w-5 text-sky-400" />
-                    Gestion des Comptes & Autorisations
+                    Gestion des Comptes, Modération (Kick / Ban) &amp; Rôles
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Contrôle des privilèges d'accès aux modules institutionnels et d'administration.
+                    Expulsez une session en temps réel (Kick), suspendez un compte (Ban permanent ou temporaire) ou gérez les privilèges.
                   </p>
                 </div>
-                <span className="text-xs font-mono text-slate-400">
-                  {users.length} comptes enregistrés
-                </span>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Rechercher @pseudo ou email..."
+                      className="pl-8 pr-3 py-1.5 rounded-xl bg-[#070B14] border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none w-56"
+                    />
+                  </div>
+                  <div className="inline-flex rounded-xl border border-slate-800 bg-[#070B14] p-0.5 text-[11px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setUserFilter('all')}
+                      className={`px-2.5 py-1 rounded-lg transition ${
+                        userFilter === 'all' ? 'bg-sky-500/20 text-sky-300' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Tous ({users.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUserFilter('active')}
+                      className={`px-2.5 py-1 rounded-lg transition ${
+                        userFilter === 'active' ? 'bg-emerald-500/20 text-emerald-300' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Actifs ({users.length - bannedCount})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setUserFilter('banned')}
+                      className={`px-2.5 py-1 rounded-lg transition ${
+                        userFilter === 'banned' ? 'bg-rose-500/20 text-rose-300' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Bannis ({bannedCount})
+                    </button>
+                  </div>
+                </div>
               </div>
 
               <div className="overflow-x-auto rounded-2xl border border-slate-800">
@@ -365,24 +499,46 @@ export const AdminPage: React.FC = () => {
                     <tr>
                       <th className="py-3 px-4">ID</th>
                       <th className="py-3 px-4">Pseudo</th>
-                      <th className="py-3 px-4">Identifiant / Email</th>
-                      <th className="py-3 px-4">Rôle Actuel</th>
-                      <th className="py-3 px-4">Date de Création</th>
-                      <th className="py-3 px-4 text-right">Action</th>
+                      <th className="py-3 px-4">Email &amp; Auth</th>
+                      <th className="py-3 px-4">Rôle</th>
+                      <th className="py-3 px-4">Statut</th>
+                      <th className="py-3 px-4 text-right">Actions &amp; Modération</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-800/60 font-mono">
-                    {users.map((u) => {
+                    {filteredUsers.map((u) => {
                       const isAdmin = u.role === 'ADMIN';
+                      const isSelf = user?.email?.toLowerCase() === u.email.toLowerCase();
                       const isUpdating = updatingUserId === u.id;
+                      const isBanned = Boolean(u.banned);
 
                       return (
-                        <tr key={u.id} className="hover:bg-slate-800/30 transition">
+                        <tr
+                          key={u.id}
+                          className={`transition ${
+                            isBanned ? 'bg-rose-950/15 hover:bg-rose-950/25' : 'hover:bg-slate-800/30'
+                          }`}
+                        >
                           <td className="py-3 px-4 text-slate-400">#{u.id}</td>
                           <td className="py-3 px-4 text-sky-300 font-bold">
                             @{u.pseudo || (isAdmin ? 'admin' : u.email.split('@')[0])}
+                            {isSelf && (
+                              <span className="ml-1.5 text-[9px] px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
+                                VOUS
+                              </span>
+                            )}
                           </td>
-                          <td className="py-3 px-4 text-white font-medium">{u.email}</td>
+                          <td className="py-3 px-4">
+                            <div className="text-white font-medium">{u.email}</div>
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[10px] text-slate-400">
+                              <span className="px-1.5 py-0.2 rounded bg-slate-800/80 border border-slate-700/80">
+                                {u.authProvider === 'GOOGLE' ? 'Google OAuth' : 'Email / Local'}
+                              </span>
+                              {u.createdAt && (
+                                <span>· {new Date(u.createdAt).toLocaleDateString('fr-FR')}</span>
+                              )}
+                            </div>
+                          </td>
                           <td className="py-3 px-4">
                             <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
                               isAdmin
@@ -393,32 +549,238 @@ export const AdminPage: React.FC = () => {
                               {u.role}
                             </span>
                           </td>
-                          <td className="py-3 px-4 text-slate-400 text-[11px]">
-                            {u.createdAt ? new Date(u.createdAt).toLocaleString('fr-FR') : 'Initialisé'}
+                          <td className="py-3 px-4">
+                            {isBanned ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border border-rose-500/45 bg-rose-500/15 text-rose-300">
+                                  <Ban className="h-3 w-3" />
+                                  BANNI
+                                </span>
+                                <div className="text-[10px] text-rose-300/80 max-w-[200px] truncate" title={u.banReason || ''}>
+                                  {u.bannedUntil
+                                    ? `Jusqu’au ${new Date(u.bannedUntil).toLocaleString('fr-FR')}`
+                                    : 'Permanent'}
+                                  {u.banReason ? ` · ${u.banReason}` : ''}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border border-emerald-500/35 bg-emerald-500/10 text-emerald-300">
+                                  <CheckCircle2 className="h-3 w-3" />
+                                  ACTIF
+                                </span>
+                                {u.lastKickedAt && (
+                                  <div className="text-[10px] text-amber-400/80" title={u.lastKickReason || ''}>
+                                    Dernier kick : {new Date(u.lastKickedAt).toLocaleTimeString('fr-FR')}
+                                  </div>
+                                )}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-4 text-right">
-                            <button
-                              onClick={() => handleToggleRole(u)}
-                              disabled={isUpdating}
-                              className={`px-3 py-1.5 rounded-xl text-[11px] font-semibold border transition ${
-                                isAdmin
-                                  ? 'border-slate-700 bg-slate-800 text-slate-300 hover:text-white hover:border-slate-600'
-                                  : 'border-violet-500/40 bg-violet-500/20 text-violet-300 hover:bg-violet-500/30'
-                              }`}
-                            >
-                              {isUpdating ? (
-                                <RefreshCw className="h-3 w-3 animate-spin inline mr-1" />
-                              ) : null}
-                              {isAdmin ? 'Rétrograder en USER' : 'Promouvoir ADMIN'}
-                            </button>
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {!isAdmin && !isSelf && (
+                                <>
+                                  {!isBanned ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => openModerationModal('kick', u)}
+                                        disabled={isUpdating}
+                                        title="Déconnecter immédiatement cet utilisateur"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 transition disabled:opacity-50"
+                                      >
+                                        <UserX className="h-3.5 w-3.5" />
+                                        Kick
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => openModerationModal('ban', u)}
+                                        disabled={isUpdating}
+                                        title="Bannir cet utilisateur (permanent ou temporaire)"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border border-rose-500/45 bg-rose-500/15 text-rose-300 hover:bg-rose-500/25 transition disabled:opacity-50"
+                                      >
+                                        <Ban className="h-3.5 w-3.5" />
+                                        Bannir
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnbanUser(u)}
+                                      disabled={isUpdating}
+                                      title="Lever la suspension de cet utilisateur"
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 transition disabled:opacity-50"
+                                    >
+                                      <UserCheck className="h-3.5 w-3.5" />
+                                      Débannir
+                                    </button>
+                                  )}
+                                </>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => handleToggleRole(u)}
+                                disabled={isUpdating || isSelf || isBanned}
+                                title={
+                                  isSelf
+                                    ? 'Vous ne pouvez pas modifier votre propre rôle'
+                                    : isBanned
+                                    ? 'Débannissez d’abord l’utilisateur'
+                                    : undefined
+                                }
+                                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold border transition disabled:opacity-40 ${
+                                  isAdmin
+                                    ? 'border-slate-700 bg-slate-800 text-slate-300 hover:text-white hover:border-slate-600'
+                                    : 'border-violet-500/40 bg-violet-500/20 text-violet-300 hover:bg-violet-500/30'
+                                }`}
+                              >
+                                {isUpdating ? (
+                                  <RefreshCw className="h-3 w-3 animate-spin inline mr-1" />
+                                ) : null}
+                                {isAdmin ? 'Rétrograder' : 'Promouvoir ADMIN'}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
                     })}
+                    {filteredUsers.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-xs text-slate-500 font-sans">
+                          Aucun compte ne correspond à votre filtre.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
+
+            {/* Modal de confirmation Kick / Ban */}
+            {moderationModal && (
+              <div
+                className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+                onClick={() => !moderationSubmitting && setModerationModal(null)}
+              >
+                <div
+                  className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0B1220] p-6 shadow-2xl space-y-4"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div
+                        className={`h-10 w-10 rounded-xl border flex items-center justify-center shrink-0 ${
+                          moderationModal.action === 'ban'
+                            ? 'bg-rose-500/15 border-rose-500/40 text-rose-400'
+                            : 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                        }`}
+                      >
+                        {moderationModal.action === 'ban' ? (
+                          <Ban className="w-5 h-5" />
+                        ) : (
+                          <UserX className="w-5 h-5" />
+                        )}
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          {moderationModal.action === 'ban'
+                            ? `Bannir @${moderationModal.target.pseudo || moderationModal.target.email}`
+                            : `Expulser (Kick) @${moderationModal.target.pseudo || moderationModal.target.email}`}
+                        </h4>
+                        <p className="text-[11px] text-slate-400 font-mono">{moderationModal.target.email}</p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => !moderationSubmitting && setModerationModal(null)}
+                      className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {moderationModal.action === 'ban'
+                      ? 'La session active de cet utilisateur sera immédiatement coupée, son accès (Email, Google OAuth et réinitialisation) sera bloqué, et un email de notification lui sera envoyé.'
+                      : 'Toutes les sessions JWT actives de cet utilisateur seront révoquées instantanément (il sera éjecté en temps réel vers la page de connexion, mais pourra se reconnecter).'}
+                  </p>
+
+                  <form onSubmit={handleConfirmModeration} className="space-y-4">
+                    <div>
+                      <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1.5">
+                        Motif (affiché à l’utilisateur &amp; inclus dans l’email)
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={moderationReason}
+                        onChange={(e) => setModerationReason(e.target.value)}
+                        placeholder={
+                          moderationModal.action === 'ban'
+                            ? 'ex : Comportement abusif / non-respect des règles de la salle de marché'
+                            : 'ex : Session interrompue pour maintenance / avertissement'
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-[#070B14] border border-slate-700 text-xs text-white placeholder-slate-500 focus:border-sky-400 focus:outline-none"
+                      />
+                    </div>
+
+                    {moderationModal.action === 'ban' && (
+                      <div>
+                        <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1.5 flex items-center gap-1.5">
+                          <Clock className="w-3.5 h-3.5 text-rose-400" />
+                          Durée de la suspension
+                        </label>
+                        <div className="grid grid-cols-4 gap-2">
+                          {[
+                            { label: 'Permanent', hours: null },
+                            { label: '24 heures', hours: 24 },
+                            { label: '7 jours', hours: 168 },
+                            { label: '30 jours', hours: 720 },
+                          ].map((opt) => (
+                            <button
+                              key={opt.label}
+                              type="button"
+                              onClick={() => setBanDurationHours(opt.hours)}
+                              className={`py-2 px-2 rounded-xl text-[11px] font-bold border transition ${
+                                banDurationHours === opt.hours
+                                  ? 'bg-rose-500/25 border-rose-400 text-rose-200'
+                                  : 'bg-[#070B14] border-slate-700 text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-end gap-2 pt-2">
+                      <button
+                        type="button"
+                        disabled={moderationSubmitting}
+                        onClick={() => setModerationModal(null)}
+                        className="px-4 py-2 rounded-xl border border-slate-700 text-xs font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition"
+                      >
+                        Annuler
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={moderationSubmitting}
+                        className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-50 ${
+                          moderationModal.action === 'ban'
+                            ? 'bg-rose-600 hover:bg-rose-500 text-white'
+                            : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+                        }`}
+                      >
+                        {moderationSubmitting && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
+                        {moderationModal.action === 'ban' ? 'Confirmer le bannissement' : 'Confirmer le Kick'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            )}
             </>
             ) : activeAdminTab === 'certifications' ? (
               <AdminCertificationRewardsPanel

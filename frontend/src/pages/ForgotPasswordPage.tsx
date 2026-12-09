@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, CheckCircle2, KeyRound, Mail, TrendingUp } from 
 import axios from 'axios';
 import { forgotPassword, ForgotPasswordResponse } from '../api/auth';
 import { CinematicLoginBackground } from '../components/auth';
+import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import { OrbitalSpinner, StatusAlert, ThemeToggle } from '../components/ui';
 import { Seo } from '../components/seo/Seo';
 
@@ -169,6 +170,16 @@ export const ForgotPasswordPage: React.FC = () => {
                   J’ai déjà reçu mon code à 6 chiffres →
                 </Link>
               </div>
+
+              <GoogleAuthButton
+                mode="reset"
+                onResetVerified={(res) => {
+                  navigate(
+                    `/reset-password?token=${encodeURIComponent(res.resetToken)}&email=${encodeURIComponent(res.email)}&via=google`
+                  );
+                }}
+                onError={(msg) => setError(msg)}
+              />
             </form>
           )}
 

@@ -3,6 +3,7 @@ import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useAuth } from '../context/AuthContext';
 import { loginUser } from '../api/auth';
+import { consumeModerationNotice, ModerationNotice } from '../api/axios';
 import {
   MotionStagger,
   MotionItem,
@@ -41,6 +42,9 @@ export const Login: React.FC = () => {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [moderationNotice, setModerationNotice] = useState<ModerationNotice | null>(() =>
+    consumeModerationNotice()
+  );
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [authPhase, setAuthPhase] = useState<AuthPhase>('idle');
   const transitionTimerRef = useRef<number | null>(null);
@@ -239,6 +243,23 @@ export const Login: React.FC = () => {
                       Authentification sécurisée · Accès Salle de Marché
                     </p>
                   </div>
+
+                  {moderationNotice && (
+                    <div className="mb-4">
+                      <StatusAlert
+                        variant={moderationNotice.type === 'BANNED' ? 'error' : 'warning'}
+                        compact
+                        title={
+                          moderationNotice.type === 'BANNED'
+                            ? 'Compte suspendu (Banni)'
+                            : 'Session déconnectée (Kick)'
+                        }
+                        message={moderationNotice.message}
+                        animKey={moderationNotice.message}
+                        onDismiss={() => setModerationNotice(null)}
+                      />
+                    </div>
+                  )}
 
                   {error && (
                     <StatusAlert

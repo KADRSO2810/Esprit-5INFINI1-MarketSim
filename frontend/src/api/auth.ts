@@ -78,6 +78,28 @@ export interface GoogleLoginResponse {
   role?: 'USER' | 'ADMIN';
 }
 
+export interface GooglePasswordResetVerifyPayload {
+  idToken?: string;
+  devGoogleEmail?: string;
+  devGoogleName?: string;
+}
+
+export interface GooglePasswordResetVerifyResponse {
+  resetToken: string;
+  email: string;
+  pseudo?: string;
+  displayName?: string;
+  message: string;
+}
+
+export interface GoogleResetPasswordDirectPayload {
+  idToken?: string;
+  devGoogleEmail?: string;
+  devGoogleName?: string;
+  newPassword: string;
+  confirmPassword: string;
+}
+
 export interface SimpleMessageResponse {
   success: boolean;
   message: string;
@@ -164,6 +186,23 @@ export const resendVerificationEmail = async (): Promise<SimpleMessageResponse> 
 
 export const loginWithGoogle = async (payload: GoogleLoginPayload): Promise<GoogleLoginResponse> => {
   const response = await api.post<GoogleLoginResponse>('/api/auth/google', payload);
+  return response.data;
+};
+
+export const verifyGoogleForPasswordReset = async (
+  payload: GooglePasswordResetVerifyPayload
+): Promise<GooglePasswordResetVerifyResponse> => {
+  const response = await api.post<GooglePasswordResetVerifyResponse>(
+    '/api/auth/forgot-password/google',
+    payload
+  );
+  return response.data;
+};
+
+export const resetPasswordWithGoogle = async (
+  payload: GoogleResetPasswordDirectPayload
+): Promise<SimpleMessageResponse> => {
+  const response = await api.post<SimpleMessageResponse>('/api/auth/reset-password/google', payload);
   return response.data;
 };
 

@@ -8,6 +8,7 @@ import com.marketsimulator.domain.PasswordResetToken;
 import com.marketsimulator.domain.Role;
 import com.marketsimulator.domain.User;
 import com.marketsimulator.dto.auth.AccountSecurityDtos.*;
+import com.marketsimulator.exception.AccountBannedException;
 import com.marketsimulator.exception.ResourceNotFoundException;
 import com.marketsimulator.repository.EmailVerificationTokenRepository;
 import com.marketsimulator.repository.PasswordResetTokenRepository;
@@ -81,6 +82,9 @@ public class AccountSecurityService {
         }
 
         User user = userOpt.get();
+        if (user.isCurrentlyBanned()) {
+            throw new AccountBannedException(user.buildBanNoticeMessage());
+        }
         String token = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         String resetCode = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
 
@@ -126,7 +130,11 @@ public class AccountSecurityService {
         }
 
         User user = resetToken.getUser();
+        if (user.isCurrentlyBanned()) {
+            throw new AccountBannedException(user.buildBanNoticeMessage());
+        }
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        user.setTokenVersion(user.safeTokenVersion() + 1);
         userRepository.save(user);
 
         resetToken.setUsed(true);
@@ -252,7 +260,18 @@ public class AccountSecurityService {
 
         if (existingOpt.isPresent()) {
             User existing = existingOpt.get();
+            if (existing.isCurrentlyBanned()) {
+                throw new AccountBannedException(existing.buildBanNoticeMessage());
+            }
             boolean changed = false;
+            if (Boolean.TRUE.equals(existing.getBanned())) {
+                existing.setBanned(false);
+                existing.setBannedAt(null);
+                existing.setBannedUntil(null);
+                existing.setBanReason(null);
+                existing.setBannedByEmail(null);
+                changed = true;
+            }
             if ((existing.getGoogleSub() == null || existing.getGoogleSub().isBlank()) && profile.sub() != null) {
                 existing.setGoogleSub(profile.sub());
                 changed = true;
@@ -265,7 +284,15 @@ public class AccountSecurityService {
                 userRepository.save(existing);
             }
 
-            String jwt = jwtTokenProvider.generateToken(existing.getEmail(), existing.getRole().name());
+            if (existing.getId() != null) {
+                try {
+                    mailService.sendLoginWelcomeAsync(existing.getId(), "Google OAuth");
+                } catch (Exception ex) {
+                    log.warn("Email de bienvenue Google login différé pour {}: {}", existing.getEmail(), ex.getMessage());
+                }
+            }
+
+            String jwt = jwtTokenProvider.generateToken(existing.getEmail(), existing.getRole().name(), existing.safeTokenVersion());
             return GoogleLoginResponse.builder()
                     .needsPseudo(false)
                     .email(existing.getEmail())
@@ -309,7 +336,7 @@ public class AccountSecurityService {
             log.warn("Email de bienvenue Google différé pour {}: {}", saved.getEmail(), ex.getMessage());
         }
 
-        String jwt = jwtTokenProvider.generateToken(saved.getEmail(), saved.getRole().name());
+        String jwt = jwtTokenProvider.generateToken(saved.getEmail(), saved.getRole().name(), saved.safeTokenVersion());
         return GoogleLoginResponse.builder()
                 .needsPseudo(false)
                 .email(saved.getEmail())
@@ -319,6 +346,114 @@ public class AccountSecurityService {
                 .pseudo(saved.getPseudo())
                 .role(saved.getRole())
                 .build();
+    }
+
+    /**
+     * Étape 1 du "Reset Password via Google" : vérifie cryptographiquement le compte Google
+     * et délivre un jeton unique à usage unique (valable 15 min) pour choisir un nouveau mot de passe.
+     */
+    @Transactional
+    public GooglePasswordResetVerifyResponse verifyGoogleForPasswordReset(GooglePasswordResetVerifyRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("Requête de vérification Google invalide.");
+        }
+        GoogleLoginRequest proxyReq = GoogleLoginRequest.builder()
+                .idToken(request.getIdToken())
+                .devGoogleEmail(request.getDevGoogleEmail())
+                .devGoogleName(request.getDevGoogleName())
+                .build();
+        GoogleProfile profile = verifyGoogleProfile(proxyReq);
+
+        User user = resolveExistingGoogleOrEmailUser(profile);
+        if (user.isCurrentlyBanned()) {
+            throw new AccountBannedException(user.buildBanNoticeMessage());
+        }
+
+        boolean changed = false;
+        if ((user.getGoogleSub() == null || user.getGoogleSub().isBlank()) && profile.sub() != null) {
+            user.setGoogleSub(profile.sub());
+            changed = true;
+        }
+        if (!Boolean.TRUE.equals(user.getEmailVerified())) {
+            user.setEmailVerified(true);
+            changed = true;
+        }
+        if (changed) {
+            userRepository.save(user);
+        }
+
+        String token = UUID.randomUUID().toString().replace("-", "") + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        String resetCode = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
+        PasswordResetToken entity = PasswordResetToken.builder()
+                .user(user)
+                .token(token)
+                .resetCode(resetCode)
+                .expiresAt(LocalDateTime.now().plusMinutes(15))
+                .used(false)
+                .build();
+        passwordResetTokenRepository.save(entity);
+
+        log.info("Identité vérifiée via Google pour réinitialisation de mot de passe : {} (@{})", user.getEmail(), user.getPseudo());
+        return GooglePasswordResetVerifyResponse.builder()
+                .resetToken(token)
+                .email(user.getEmail())
+                .pseudo(user.getPseudo())
+                .displayName(profile.name())
+                .message("Identité vérifiée avec Google (" + user.getEmail() + "). Vous pouvez définir votre nouveau mot de passe.")
+                .build();
+    }
+
+    /**
+     * Réinitialisation directe en une étape avec un jeton Google ID vérifié.
+     */
+    @Transactional
+    public SimpleMessageResponse resetPasswordWithGoogle(GoogleResetPasswordDirectRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("Requête de réinitialisation Google invalide.");
+        }
+        validateNewPasswordPair(request.getNewPassword(), request.getConfirmPassword());
+
+        GoogleLoginRequest proxyReq = GoogleLoginRequest.builder()
+                .idToken(request.getIdToken())
+                .devGoogleEmail(request.getDevGoogleEmail())
+                .devGoogleName(request.getDevGoogleName())
+                .build();
+        GoogleProfile profile = verifyGoogleProfile(proxyReq);
+
+        User user = resolveExistingGoogleOrEmailUser(profile);
+        if (user.isCurrentlyBanned()) {
+            throw new AccountBannedException(user.buildBanNoticeMessage());
+        }
+
+        user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+        user.setTokenVersion(user.safeTokenVersion() + 1);
+        if ((user.getGoogleSub() == null || user.getGoogleSub().isBlank()) && profile.sub() != null) {
+            user.setGoogleSub(profile.sub());
+        }
+        if (!Boolean.TRUE.equals(user.getEmailVerified())) {
+            user.setEmailVerified(true);
+        }
+        userRepository.save(user);
+
+        mailService.sendPasswordChangedNotice(user);
+        log.info("Mot de passe réinitialisé directement via Google pour {}", user.getEmail());
+
+        return SimpleMessageResponse.builder()
+                .success(true)
+                .message("Votre mot de passe a été réinitialisé avec succès via Google. Un email de confirmation vous a été envoyé.")
+                .build();
+    }
+
+    private User resolveExistingGoogleOrEmailUser(GoogleProfile profile) {
+        Optional<User> existingOpt = Optional.empty();
+        if (profile.sub() != null && !profile.sub().isBlank()) {
+            existingOpt = userRepository.findByGoogleSub(profile.sub());
+        }
+        if (existingOpt.isEmpty()) {
+            existingOpt = userRepository.findByEmail(profile.email());
+        }
+        return existingOpt.orElseThrow(() -> new IllegalArgumentException(
+                "Aucun compte MarketSim n'est associé à l'adresse Google " + profile.email() + ". Veuillez d'abord créer un compte."));
     }
 
     private PasswordResetToken resolveValidResetToken(ResetPasswordRequest request) {

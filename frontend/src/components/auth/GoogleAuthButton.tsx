@@ -5,8 +5,10 @@ import {
   checkPseudoAvailability,
   getPublicAuthConfig,
   GoogleLoginResponse,
+  GooglePasswordResetVerifyResponse,
   loginWithGoogle,
   PublicAuthConfig,
+  verifyGoogleForPasswordReset,
 } from '../../api/auth';
 import { OrbitalSpinner } from '../ui';
 
@@ -27,8 +29,9 @@ declare global {
 }
 
 interface GoogleAuthButtonProps {
-  mode?: 'login' | 'register';
-  onSuccess: (accessToken: string, email: string, pseudo?: string) => Promise<void> | void;
+  mode?: 'login' | 'register' | 'reset';
+  onSuccess?: (accessToken: string, email: string, pseudo?: string) => Promise<void> | void;
+  onResetVerified?: (res: GooglePasswordResetVerifyResponse) => void;
   onError: (msg: string) => void;
 }
 
@@ -56,12 +59,13 @@ const GoogleLogoSvg: React.FC = () => (
 export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
   mode = 'login',
   onSuccess,
+  onResetVerified,
   onError,
 }) => {
   const [config, setConfig] = useState<PublicAuthConfig | null>(null);
   const [loading, setLoading] = useState(false);
 
-  // Dev fallback Google email picker modal (when GOOGLE_CLIENT_ID is not yet configured)
+  // Dev fallback Google email picker modal (strictement en dev local si activé côté serveur)
   const [devModalOpen, setDevModalOpen] = useState(false);
   const [devEmail, setDevEmail] = useState('');
   const [devName, setDevName] = useState('');
@@ -104,6 +108,8 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
     (config?.googleClientId && config.googleClientId.trim()) ||
     ((import.meta.env.VITE_GOOGLE_CLIENT_ID as string) || '').trim();
 
+  const devFallbackAllowed = config?.googleDevFallbackEnabled === true;
+
   const handleGooglePayload = async (payload: {
     idToken?: string;
     devGoogleEmail?: string;
@@ -113,6 +119,17 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
     setLoading(true);
     setModalError(null);
     try {
+      if (mode === 'reset') {
+        const res = await verifyGoogleForPasswordReset({
+          idToken: payload.idToken,
+          devGoogleEmail: payload.devGoogleEmail,
+          devGoogleName: payload.devGoogleName,
+        });
+        setDevModalOpen(false);
+        onResetVerified?.(res);
+        return;
+      }
+
       const res: GoogleLoginResponse = await loginWithGoogle(payload);
       if (res.needsPseudo) {
         setDevModalOpen(false);
@@ -126,7 +143,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
         setPseudo(res.suggestedPseudo || '');
         return;
       }
-      if (res.accessToken) {
+      if (res.accessToken && onSuccess) {
         setPendingGoogle(null);
         setDevModalOpen(false);
         await onSuccess(res.accessToken, res.email, res.pseudo);
@@ -245,6 +262,13 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
     });
   };
 
+  const fallbackLabel =
+    mode === 'register'
+      ? 'S’inscrire avec Google'
+      : mode === 'reset'
+      ? 'Réinitialiser le mot de passe avec Google'
+      : 'Continuer avec Google';
+
   return (
     <>
       <div className="my-5 flex items-center gap-3">
@@ -255,6 +279,11 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
 
       {effectiveClientId ? (
         <div className="flex flex-col items-center gap-2">
+          {mode === 'reset' && (
+            <p className="text-[11px] text-slate-400 text-center">
+              Vérifiez instantanément votre identité Google pour définir un nouveau mot de passe :
+            </p>
+          )}
           <div ref={gsiBtnRef} className="w-full flex justify-center" />
           {loading && (
             <div className="flex items-center gap-2 text-xs text-sky-300">
@@ -262,7 +291,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
             </div>
           )}
         </div>
-      ) : (
+      ) : devFallbackAllowed ? (
         <button
           type="button"
           disabled={loading}
@@ -273,8 +302,18 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
           className="w-full flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-xl bg-white hover:bg-slate-100 text-slate-900 font-semibold text-xs border border-slate-200 shadow-sm transition active:scale-[0.985] disabled:opacity-50"
         >
           <GoogleLogoSvg />
-          <span>{mode === 'register' ? 'S’inscrire avec Google' : 'Continuer avec Google'}</span>
+          <span>{fallbackLabel}</span>
         </button>
+      ) : (
+        <div className="rounded-xl border border-slate-700/60 bg-slate-900/50 px-3.5 py-2.5 text-center space-y-1">
+          <div className="flex items-center justify-center gap-2 text-xs font-semibold text-slate-300">
+            <GoogleLogoSvg />
+            <span>{fallbackLabel}</span>
+          </div>
+          <p className="text-[10px] text-slate-500">
+            Ajoutez <code className="font-mono text-sky-400">GOOGLE_CLIENT_ID</code> sur le serveur pour activer Google OAuth en production.
+          </p>
+        </div>
       )}
 
       {/* Modal Google OAuth Local Dev (when GOOGLE_CLIENT_ID is not yet set in env) */}
@@ -287,9 +326,13 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
                   <GoogleLogoSvg />
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-white">Connexion avec Google</h3>
+                  <h3 className="text-sm font-bold text-white">
+                    {mode === 'reset' ? 'Réinitialisation via Google' : 'Connexion avec Google'}
+                  </h3>
                   <p className="text-[11px] text-slate-400">
-                    Authentification Google OAuth · Choix du @pseudo automatique si nouveau compte
+                    {mode === 'reset'
+                      ? 'Vérifiez votre compte Google pour choisir un nouveau mot de passe'
+                      : 'Authentification Google OAuth · Choix du @pseudo automatique si nouveau compte'}
                   </p>
                 </div>
               </div>
@@ -304,7 +347,7 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
 
             <div className="rounded-xl border border-sky-500/30 bg-sky-500/10 p-3 text-[11px] text-sky-200 leading-relaxed">
               Mode test local actif (aucun <code className="font-mono text-sky-300">GOOGLE_CLIENT_ID</code> détecté).
-              Saisissez votre compte Google pour tester le flux complet avec création du <strong className="font-mono">@pseudo</strong> et envoi du mail MarketSim.
+              Saisissez votre adresse Gmail / Google pour tester le flux complet.
             </div>
 
             {modalError && (
@@ -331,21 +374,23 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
                 </div>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1">
-                  Nom du profil Google (optionnel)
-                </label>
-                <div className="relative">
-                  <User className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={devName}
-                    onChange={(e) => setDevName(e.target.value)}
-                    placeholder="ex: Mohamed Aziz"
-                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#070B14] border border-slate-700 text-xs text-white focus:border-sky-400 focus:outline-none"
-                  />
+              {mode !== 'reset' && (
+                <div>
+                  <label className="block text-[11px] font-semibold uppercase tracking-wider text-slate-300 mb-1">
+                    Nom du profil Google (optionnel)
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={devName}
+                      onChange={(e) => setDevName(e.target.value)}
+                      placeholder="ex: Mohamed Aziz"
+                      className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-[#070B14] border border-slate-700 text-xs text-white focus:border-sky-400 focus:outline-none"
+                    />
+                  </div>
                 </div>
-              </div>
+              )}
 
               <button
                 type="submit"
@@ -353,7 +398,11 @@ export const GoogleAuthButton: React.FC<GoogleAuthButtonProps> = ({
                 className="w-full py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 transition disabled:opacity-50"
               >
                 <GoogleLogoSvg />
-                {loading ? 'Connexion Google...' : 'Poursuivre avec ce compte Google'}
+                {loading
+                  ? 'Vérification Google...'
+                  : mode === 'reset'
+                  ? 'Vérifier ce compte Google'
+                  : 'Poursuivre avec ce compte Google'}
               </button>
             </form>
           </div>
