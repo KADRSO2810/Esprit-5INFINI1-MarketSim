@@ -8,6 +8,7 @@ import { ToastProvider } from './components/ui/ToastContext';
 import { AuthTransitionProvider } from './components/auth';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { IosPwaInstallBanner } from './components/pwa/IosPwaInstallBanner';
+import { MobileAppPromoWidget } from './components/pwa/MobileAppPromoWidget';
 
 // Code-splitting par route (réduit drastiquement le chunk initial < 500 Ko gzip)
 const LandingPage = lazy(() =>
@@ -267,6 +268,7 @@ export const App: React.FC = () => {
                     </Routes>
                   </Suspense>
                   <IosPwaInstallBanner />
+                  <MobileAppPromoWidget placement="landing" />
                 </AuthTransitionProvider>
               </GlobalTransitionProvider>
             </AuthProvider>

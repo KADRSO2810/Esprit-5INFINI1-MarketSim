@@ -43,6 +43,7 @@ import { FloatingChatBubble } from '../social/FloatingChatBubble';
 import { MarketSimChatbotWidget } from '../assistant/MarketSimChatbotWidget';
 import { ReclamationNotificationBubble } from '../reclamation/ReclamationNotificationBubble';
 import { MarketSimMailboxModal } from '../mail/MarketSimMailboxModal';
+import { MobileAppPromoWidget, SidebarMobilePromoCard } from '../pwa/MobileAppPromoWidget';
 import {
   loadUserPreferences,
   UserPreferences,
@@ -374,6 +375,8 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* Bottom Utility & User Profile */}
         <div className="p-2.5 border-t border-subtle space-y-2">
+          <SidebarMobilePromoCard isCompact={isCompact} />
+
           {!isCompact && (
             <button
               type="button"
@@ -669,6 +672,9 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       {/* Global Floating Internal Messaging & Reply Notification Bubble */}
       {userPrefs.chatNotifications && <FloatingChatBubble />}
+
+      {/* Animated Floating Promo Panel for MarketSim Mobile App (Android APK & iOS PWA) */}
+      <MobileAppPromoWidget placement="app" sidebarCollapsed={collapsed} />
     </div>
   );
 };
