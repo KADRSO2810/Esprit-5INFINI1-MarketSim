@@ -1,6 +1,7 @@
 package com.marketsimulator.service;
 
 import com.marketsimulator.domain.Portfolio;
+import com.marketsimulator.util.TtlCache;
 import com.marketsimulator.domain.PortfolioSnapshot;
 import com.marketsimulator.domain.Position;
 import com.marketsimulator.dto.RiskMetricsDto;
@@ -18,8 +19,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -41,34 +44,71 @@ public class RiskService {
 
     private static final double Z_95 = 1.6449;  // z-score for 95% VaR
 
-    // ── Snapshot scheduler (every 10s) ───────────────────────────────────────
+    private final TtlCache<Long, RiskMetricsDto> riskMetricsCache =
+            new TtlCache<>(300, Duration.ofSeconds(15));
 
-    @Scheduled(fixedRate = 10_000)
-    @Transactional
+    private final TtlCache<String, Double> symbolSigmaCache =
+            new TtlCache<>(200, Duration.ofSeconds(60));
+
+    private final Map<Long, BigDecimal> lastSnapshottedEquity = new ConcurrentHashMap<>();
+
+    public void evictRiskCache(Long userId) {
+        if (userId != null) {
+            riskMetricsCache.invalidate(userId);
+        }
+    }
+
+    // ── Snapshot scheduler (every 2 min, batch save, skip idle unchanged portfolios) ──
+
+    @Scheduled(fixedDelayString = "${app.risk.snapshot-interval-ms:120000}", initialDelay = 60_000)
     public void snapshotAllPortfolios() {
+        List<PortfolioSnapshot> batch = new ArrayList<>();
+        Instant now = Instant.now();
         portfolioService.getAllPortfolioIds().entrySet().forEach(entry -> {
             try {
                 Long portfolioId = entry.getKey();
                 Portfolio portfolio = entry.getValue();
                 BigDecimal equity = computeEquity(portfolioId, portfolio);
+                BigDecimal prev = lastSnapshottedEquity.get(portfolioId);
+                if (prev != null && prev.compareTo(equity) == 0) {
+                    return; // Éviter les écritures DB redondantes si l'équité n'a pas bougé
+                }
+                lastSnapshottedEquity.put(portfolioId, equity);
                 BigDecimal cash = portfolio.getCashBalance();
-                PortfolioSnapshot snap = PortfolioSnapshot.builder()
+                batch.add(PortfolioSnapshot.builder()
                         .portfolio(portfolio)
                         .equity(equity)
                         .cash(cash)
-                        .ts(Instant.now())
-                        .build();
-                snapshotRepository.save(snap);
+                        .ts(now)
+                        .build());
             } catch (Exception ex) {
                 log.warn("[RISK] Failed to snapshot portfolio {}: {}", entry.getKey(), ex.getMessage());
             }
         });
+        if (!batch.isEmpty()) {
+            try {
+                snapshotRepository.saveAll(batch);
+            } catch (Exception ex) {
+                log.warn("[RISK] Failed batch snapshot save ({} items): {}", batch.size(), ex.getMessage());
+            }
+        }
     }
 
     // ── Risk metrics ──────────────────────────────────────────────────────────
 
-    @Transactional
     public RiskMetricsDto computeRiskMetrics(Long userId) {
+        RiskMetricsDto cached = userId != null ? riskMetricsCache.getIfPresent(userId) : null;
+        if (cached != null) {
+            return cached;
+        }
+        RiskMetricsDto computed = computeRiskMetricsUncached(userId);
+        if (userId != null && computed != null) {
+            riskMetricsCache.put(userId, computed);
+        }
+        return computed;
+    }
+
+    private RiskMetricsDto computeRiskMetricsUncached(Long userId) {
         Portfolio portfolio = portfolioService.ensurePortfolio(userId);
         List<Position> positions = positionRepository.findByPortfolioId(portfolio.getId());
 
@@ -168,25 +208,9 @@ public class RiskService {
             double w = weight.doubleValue();
             if (w == 0) continue;
 
-            // Get recent quotes from DB
-            var recentQuotes = quoteRepository.findBySymbolOrderByTsDesc(sym, PageRequest.of(0, riskWindowTicks));
-            if (recentQuotes.size() < 2) continue;
-
-            List<Double> returns = new ArrayList<>();
-            for (int i = 0; i < recentQuotes.size() - 1; i++) {
-                double p1 = recentQuotes.get(i).getPrice().doubleValue();
-                double p0 = recentQuotes.get(i + 1).getPrice().doubleValue();
-                if (p0 > 0) returns.add((p1 - p0) / p0);
-            }
-
-            if (returns.isEmpty()) continue;
-            quotesUsed = Math.max(quotesUsed, returns.size());
-
-            double mean = returns.stream().mapToDouble(Double::doubleValue).average().orElse(0);
-            double variance = returns.stream()
-                    .mapToDouble(r -> (r - mean) * (r - mean))
-                    .average().orElse(0);
-            double sigma = Math.sqrt(variance);
+            double sigma = computeCachedSymbolSigma(sym);
+            if (sigma <= 0.0) continue;
+            quotesUsed = riskWindowTicks;
 
             // Weighted contribution to portfolio variance (simplified: assumes zero correlation)
             portfolioVariance += (w * sigma) * (w * sigma);
@@ -197,6 +221,38 @@ public class RiskService {
         double var = Z_95 * portfolioSigma * equityD;
 
         return BigDecimal.valueOf(var);
+    }
+
+    private double computeCachedSymbolSigma(String sym) {
+        Double cached = symbolSigmaCache.getIfPresent(sym);
+        if (cached != null) {
+            return cached;
+        }
+        var recentQuotes = quoteRepository.findBySymbolOrderByTsDesc(sym, PageRequest.of(0, riskWindowTicks));
+        if (recentQuotes.size() < 2) {
+            symbolSigmaCache.put(sym, 0.0);
+            return 0.0;
+        }
+
+        List<Double> returns = new ArrayList<>(recentQuotes.size());
+        for (int i = 0; i < recentQuotes.size() - 1; i++) {
+            double p1 = recentQuotes.get(i).getPrice().doubleValue();
+            double p0 = recentQuotes.get(i + 1).getPrice().doubleValue();
+            if (p0 > 0) returns.add((p1 - p0) / p0);
+        }
+
+        if (returns.isEmpty()) {
+            symbolSigmaCache.put(sym, 0.0);
+            return 0.0;
+        }
+
+        double mean = returns.stream().mapToDouble(Double::doubleValue).average().orElse(0);
+        double variance = returns.stream()
+                .mapToDouble(r -> (r - mean) * (r - mean))
+                .average().orElse(0);
+        double sigma = Math.sqrt(variance);
+        symbolSigmaCache.put(sym, sigma);
+        return sigma;
     }
 
     private BigDecimal computeMaxDrawdown(List<PortfolioSnapshot> snapshots) {

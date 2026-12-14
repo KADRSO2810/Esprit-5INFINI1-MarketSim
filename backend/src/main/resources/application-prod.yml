@@ -23,14 +23,20 @@ spring:
   jmx:
     enabled: false
 
+  task:
+    scheduling:
+      pool:
+        size: 4
+      thread-name-prefix: marketsim-sched-
+
   datasource:
-    url: jdbc:mariadb://${DB_HOST}:${DB_PORT:4000}/${DB_NAME:marketsim}?useUnicode=true&characterEncoding=utf-8&serverTimezone=UTC&${DB_SSL_PARAMS:sslMode=verify-full}${DB_EXTRA_PARAMS:}
+    url: jdbc:mariadb://${DB_HOST}:${DB_PORT:4000}/${DB_NAME:marketsim}?useUnicode=true&characterEncoding=utf-8&serverTimezone=UTC&rewriteBatchedStatements=true&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&${DB_SSL_PARAMS:sslMode=verify-full}${DB_EXTRA_PARAMS:}
     username: ${DB_USER}
     password: ${DB_PASSWORD}
     driver-class-name: org.mariadb.jdbc.Driver
     hikari:
-      maximum-pool-size: ${DB_POOL_MAX:4}
-      minimum-idle: 1
+      maximum-pool-size: ${DB_POOL_MAX:8}
+      minimum-idle: 2
       connection-timeout: 20000
       idle-timeout: 300000
       max-lifetime: 1200000
@@ -44,6 +50,10 @@ spring:
       hibernate:
         dialect: ${DB_HIBERNATE_DIALECT:org.hibernate.dialect.MySQLDialect}
         format_sql: false
+        jdbc:
+          batch_size: 50
+        order_inserts: true
+        order_updates: true
     show-sql: false
 
   flyway:
@@ -74,6 +84,13 @@ app:
     base-url: ${FRONTEND_BASE_URL:}
   trading:
     max-quote-age-sec: ${MAX_QUOTE_AGE_SEC:180}
+  market:
+    batch-interval-ms: ${MARKET_BATCH_INTERVAL_MS:10000}
+    realtime-sync-ms: ${MARKET_REALTIME_SYNC_MS:15000}
+  risk:
+    snapshot-interval-ms: ${RISK_SNAPSHOT_INTERVAL_MS:120000}
+  strategy:
+    tick-ms: ${STRATEGY_TICK_MS:30000}
 
 # Désactivation complète de Swagger UI et OpenAPI en production
 springdoc:

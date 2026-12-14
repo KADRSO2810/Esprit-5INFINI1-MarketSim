@@ -5,6 +5,7 @@ import com.marketsimulator.domain.User;
 import com.marketsimulator.dto.admin.PlatformOverviewDto;
 import com.marketsimulator.exception.ResourceNotFoundException;
 import com.marketsimulator.repository.*;
+import com.marketsimulator.security.CustomUserDetailsService;
 import com.marketsimulator.service.mail.MarketSimMailService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
@@ -47,6 +48,9 @@ public class AdminPlatformController {
 
     @Autowired(required = false)
     private MarketSimMailService mailService;
+
+    @Autowired(required = false)
+    private CustomUserDetailsService customUserDetailsService;
 
     @Operation(summary = "Consulter les statistiques globales et l'état de fonctionnement de la plateforme (Section 5)")
     @GetMapping("/overview")
@@ -113,6 +117,7 @@ public class AdminPlatformController {
             }
             user.setRole(newRole);
             User saved = userRepository.save(user);
+            if (customUserDetailsService != null) customUserDetailsService.evictUser(saved.getEmail());
             return ResponseEntity.ok(toUserSummary(saved));
         } catch (IllegalArgumentException e) {
             if (e.getMessage() != null && e.getMessage().contains("rétrograder")) {
@@ -140,6 +145,7 @@ public class AdminPlatformController {
         target.setLastKickedAt(LocalDateTime.now());
         target.setLastKickReason(reason);
         User saved = userRepository.save(target);
+        if (customUserDetailsService != null) customUserDetailsService.evictUser(saved.getEmail());
 
         log.info("[ADMIN MODERATION] KICK userId={} ({}) par {} — motif='{}' (tokenVersion={})",
                 saved.getId(), saved.getEmail(), resolveActingAdminEmail(), reason, saved.safeTokenVersion());
@@ -182,6 +188,7 @@ public class AdminPlatformController {
         target.setLastKickedAt(now);
         target.setLastKickReason("Bannissement : " + reason);
         User saved = userRepository.save(target);
+        if (customUserDetailsService != null) customUserDetailsService.evictUser(saved.getEmail());
 
         log.info("[ADMIN MODERATION] BAN userId={} ({}) par {} — motif='{}', jusqu'à={}",
                 saved.getId(), saved.getEmail(), actingAdmin, reason, bannedUntil != null ? bannedUntil : "PERMANENT");
@@ -207,6 +214,7 @@ public class AdminPlatformController {
         target.setBanReason(null);
         target.setBannedByEmail(null);
         User saved = userRepository.save(target);
+        if (customUserDetailsService != null) customUserDetailsService.evictUser(saved.getEmail());
 
         log.info("[ADMIN MODERATION] UNBAN userId={} ({}) par {}",
                 saved.getId(), saved.getEmail(), resolveActingAdminEmail());

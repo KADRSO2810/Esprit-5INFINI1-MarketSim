@@ -6,6 +6,7 @@ import com.marketsimulator.domain.MarketQuote;
 import com.marketsimulator.dto.MarketQuoteDto;
 import com.marketsimulator.repository.MarketAssetRepository;
 import com.marketsimulator.repository.MarketQuoteRepository;
+import com.marketsimulator.service.LiveCandleAggregatorService;
 import com.marketsimulator.service.StopLossTakeProfitService;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
@@ -38,6 +39,10 @@ public class MarketDataIngestionService {
     private final SimpMessagingTemplate messagingTemplate;
     private final StopLossTakeProfitService slTpService;
 
+    @Autowired(required = false)
+    @Lazy
+    private LiveCandleAggregatorService liveCandleAggregatorService;
+
     public MarketDataIngestionService(
             List<MarketDataProvider> marketDataProviders,
             MarketAssetRepository assetRepository,
@@ -66,6 +71,8 @@ public class MarketDataIngestionService {
     private final Map<String, Long> lastBroadcastMs = new ConcurrentHashMap<>();
     private final Map<String, Long> lastPersistMs = new ConcurrentHashMap<>();
     private final Map<String, Long> lastSlTpEvalMs = new ConcurrentHashMap<>();
+    private final Map<String, Long> missingQuoteLookupMs = new ConcurrentHashMap<>();
+    private static final long MISSING_QUOTE_CACHE_MS = 60_000L;
     private final Queue<MarketQuote> persistenceBuffer = new ConcurrentLinkedQueue<>();
     private final ExecutorService slTpExecutor = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "sl-tp-eval-worker");
@@ -94,23 +101,7 @@ public class MarketDataIngestionService {
                 .toList();
 
         for (String sym : initialSymbols) {
-            ensureAssetExists(sym);
             activeWatchlist.add(sym);
-
-            // Pré-chargement immédiat du dernier cours officiel connu depuis MariaDB (indispensable hors séance NYSE)
-            try {
-                quoteRepository.findFirstBySymbolOrderByTsDesc(sym).ifPresent(q -> {
-                    latestQuotes.put(sym, MarketQuoteDto.builder()
-                            .symbol(q.getSymbol())
-                            .price(q.getPrice())
-                            .ts(q.getTs())
-                            .source("DB_CLOSE")
-                            .build());
-                });
-            } catch (Exception ex) {
-                log.debug("[MARKET] Erreur pré-chargement quote pour {} : {}", sym, ex.getMessage());
-            }
-
             for (MarketDataProvider provider : marketDataProviders) {
                 provider.subscribe(sym);
             }
@@ -120,7 +111,61 @@ public class MarketDataIngestionService {
         for (MarketDataProvider provider : marketDataProviders) {
             provider.connect();
         }
+
+        // Pré-chargement DB (assets + derniers cours de clôture) en arrière-plan pour ne jamais
+        // bloquer l'ouverture du port Tomcat au réveil Render (évite 50 allers-retours TLS bloquants)
+        Thread warmupThread = new Thread(() -> preloadAssetsAndCloseQuotes(initialSymbols), "market-db-warmup");
+        warmupThread.setDaemon(true);
+        warmupThread.start();
+
         log.info("[MARKET] Ingestion initialisée avec {} providers et la watchlist : {}", marketDataProviders.size(), activeWatchlist);
+    }
+
+    private void preloadAssetsAndCloseQuotes(List<String> initialSymbols) {
+        try {
+            Set<String> existingSymbols = assetRepository.findAll().stream()
+                    .map(MarketAsset::getSymbol)
+                    .filter(Objects::nonNull)
+                    .map(s -> s.trim().toUpperCase())
+                    .collect(Collectors.toSet());
+
+            List<MarketAsset> missingAssets = new ArrayList<>();
+            for (String sym : initialSymbols) {
+                if (!existingSymbols.contains(sym)) {
+                    missingAssets.add(buildMarketAsset(sym));
+                }
+            }
+            if (!missingAssets.isEmpty()) {
+                try {
+                    assetRepository.saveAll(missingAssets);
+                } catch (Exception ex) {
+                    for (MarketAsset asset : missingAssets) {
+                        ensureAssetExists(asset.getSymbol());
+                    }
+                }
+            }
+        } catch (Exception ex) {
+            log.debug("[MARKET] Warmup assets ignoré : {}", ex.getMessage());
+        }
+
+        for (String sym : initialSymbols) {
+            // Si un flux WebSocket live a déjà rempli la quote, inutile d'interroger la DB
+            if (latestQuotes.containsKey(sym)) {
+                continue;
+            }
+            try {
+                quoteRepository.findFirstBySymbolOrderByTsDesc(sym).ifPresent(q ->
+                        latestQuotes.putIfAbsent(sym, MarketQuoteDto.builder()
+                                .symbol(q.getSymbol())
+                                .price(q.getPrice())
+                                .ts(q.getTs())
+                                .source("DB_CLOSE")
+                                .build())
+                );
+            } catch (Exception ex) {
+                log.debug("[MARKET] Erreur pré-chargement quote pour {} : {}", sym, ex.getMessage());
+            }
+        }
     }
 
     public void handleIncomingQuote(MarketQuoteDto quoteDto) {
@@ -143,6 +188,12 @@ public class MarketDataIngestionService {
 
         // 1. Mémorisation immédiate du dernier prix en cache mémoire pour OrderService
         latestQuotes.put(symbol, enriched);
+        missingQuoteLookupMs.remove(symbol);
+
+        // 1b. Agrégation bougie 1m en mémoire O(1) (évite 50-100 requêtes SQL/10s)
+        if (liveCandleAggregatorService != null && !"DB_CLOSE".equalsIgnoreCase(enriched.getSource())) {
+            liveCandleAggregatorService.recordTick(symbol, enriched.getPrice(), enriched.getTs());
+        }
 
         long nowMs = System.currentTimeMillis();
 
@@ -294,6 +345,11 @@ public class MarketDataIngestionService {
             quote = latestQuotes.get("BINANCE:" + sym);
         }
         if (quote == null && quoteRepository != null) {
+            long nowMs = System.currentTimeMillis();
+            Long lastMiss = missingQuoteLookupMs.get(sym);
+            if (lastMiss != null && (nowMs - lastMiss) < MISSING_QUOTE_CACHE_MS) {
+                return null;
+            }
             try {
                 quote = quoteRepository.findFirstBySymbolOrderByTsDesc(sym)
                         .map(q -> MarketQuoteDto.builder()
@@ -305,6 +361,9 @@ public class MarketDataIngestionService {
                         .orElse(null);
                 if (quote != null) {
                     latestQuotes.put(sym, quote);
+                    missingQuoteLookupMs.remove(sym);
+                } else {
+                    missingQuoteLookupMs.put(sym, nowMs);
                 }
             } catch (Exception ex) {
                 log.debug("[MARKET] Erreur lookup DB pour quote {} : {}", sym, ex.getMessage());
@@ -351,19 +410,29 @@ public class MarketDataIngestionService {
     }
 
     public List<MarketQuoteDto> getLastQuotes() {
-        List<MarketQuoteDto> result = new ArrayList<>();
+        List<MarketQuoteDto> result = new ArrayList<>(activeWatchlist.size());
+        long nowMs = System.currentTimeMillis();
         for (String symbol : activeWatchlist) {
             MarketQuoteDto quote = latestQuotes.get(symbol);
-            if (quote == null) {
-                // Recherche du dernier cours en base si pas encore reçu en mémoire
-                quote = quoteRepository.findFirstBySymbolOrderByTsDesc(symbol)
-                        .map(q -> MarketQuoteDto.builder()
-                                .symbol(q.getSymbol())
-                                .price(q.getPrice())
-                                .ts(q.getTs())
-                                .source(q.getSource())
-                                .build())
-                        .orElse(null);
+            if (quote == null && quoteRepository != null) {
+                Long lastMiss = missingQuoteLookupMs.get(symbol);
+                if (lastMiss == null || (nowMs - lastMiss) >= MISSING_QUOTE_CACHE_MS) {
+                    // Recherche ponctuelle en base avec cache mémoire (évite N requêtes SQL à chaque appel)
+                    quote = quoteRepository.findFirstBySymbolOrderByTsDesc(symbol)
+                            .map(q -> MarketQuoteDto.builder()
+                                    .symbol(q.getSymbol())
+                                    .price(q.getPrice())
+                                    .ts(q.getTs())
+                                    .source(q.getSource())
+                                    .build())
+                            .orElse(null);
+                    if (quote != null) {
+                        latestQuotes.put(symbol, quote);
+                        missingQuoteLookupMs.remove(symbol);
+                    } else {
+                        missingQuoteLookupMs.put(symbol, nowMs);
+                    }
+                }
             }
             if (quote != null) {
                 result.add(quote);

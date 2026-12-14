@@ -1,124 +1,162 @@
 package com.marketsimulator.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.marketsimulator.domain.MarketCandle;
-import com.marketsimulator.domain.MarketQuote;
-import com.marketsimulator.domain.Strategy;
-import com.marketsimulator.domain.StrategyStatus;
-import com.marketsimulator.dto.MarketQuoteDto;
 import com.marketsimulator.repository.MarketCandleRepository;
-import com.marketsimulator.repository.MarketQuoteRepository;
-import com.marketsimulator.repository.StrategyRepository;
-import com.marketsimulator.service.market.MarketDataIngestionService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.Instant;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 
+/**
+ * Agrégateur de bougies 1 minute EN MÉMOIRE (O(1) par tick) avec flush DB léger toutes les 60 s.
+ * Remplace l'ancien scan SQL de 50-100 requêtes toutes les 10 s qui saturait TiDB Cloud et le CPU.
+ */
 @Service
 @Slf4j
 @RequiredArgsConstructor
 public class LiveCandleAggregatorService {
 
-    private final MarketDataIngestionService marketDataIngestionService;
-    private final MarketQuoteRepository quoteRepository;
     private final MarketCandleRepository candleRepository;
-    private final StrategyRepository strategyRepository;
-    private final ObjectMapper objectMapper;
 
-    /**
-     * Agrège les ticks reçus en bougies 1 minute toutes les 10 secondes.
-     * Fournit une base stable aux indicateurs techniques sans consommer les quotas REST.
-     */
-    @Scheduled(fixedDelay = 10000)
-    @Transactional
-    public void aggregateLiveCandles() {
-        Set<String> trackedSymbols = new HashSet<>(marketDataIngestionService.getWatchlist());
+    private record CandleKey(String symbol, long bucketSec) {}
 
-        // Ajouter les symboles des stratégies actives en mode LIVE
-        try {
-            List<Strategy> runningStrategies = strategyRepository.findByStatus(StrategyStatus.RUNNING);
-            for (Strategy strat : runningStrategies) {
-                if (strat.getSymbolsJson() != null && !strat.getSymbolsJson().isBlank()) {
-                    List<String> syms = objectMapper.readValue(strat.getSymbolsJson(), new TypeReference<List<String>>() {});
-                    trackedSymbols.addAll(syms);
-                }
-            }
-        } catch (Exception e) {
-            log.debug("Erreur lecture symboles stratégies : {}", e.getMessage());
+    private static final class CandleAccumulator {
+        BigDecimal open;
+        BigDecimal high;
+        BigDecimal low;
+        BigDecimal close;
+        long ticks;
+        boolean dirty;
+
+        CandleAccumulator(BigDecimal price) {
+            this.open = price;
+            this.high = price;
+            this.low = price;
+            this.close = price;
+            this.ticks = 1;
+            this.dirty = true;
         }
 
-        if (trackedSymbols.isEmpty()) {
-            return;
+        synchronized void update(BigDecimal price) {
+            if (price.compareTo(high) > 0) high = price;
+            if (price.compareTo(low) < 0) low = price;
+            close = price;
+            ticks++;
+            dirty = true;
         }
 
-        long currentSec = Instant.now().getEpochSecond();
-        long currentMinuteStart = (currentSec / 60) * 60;
-        long previousMinuteStart = currentMinuteStart - 60;
-
-        // On agrège la minute précédente (fermée) et la minute courante (en cours)
-        long[] buckets = new long[]{previousMinuteStart, currentMinuteStart};
-
-        for (String rawSymbol : trackedSymbols) {
-            String symbol = rawSymbol.trim().toUpperCase();
-            for (long bucketSec : buckets) {
-                Instant start = Instant.ofEpochSecond(bucketSec);
-                Instant end = Instant.ofEpochSecond(bucketSec + 59);
-
-                List<MarketQuote> quotes = quoteRepository.findBySymbolAndTsBetweenOrderByTsAsc(symbol, start, end)
-                        .stream()
-                        .filter(q -> !"DB_CLOSE".equalsIgnoreCase(q.getSource()))
-                        .toList();
-
-                if (!quotes.isEmpty()) {
-                    BigDecimal open = quotes.get(0).getPrice();
-                    BigDecimal close = quotes.get(quotes.size() - 1).getPrice();
-                    BigDecimal high = open;
-                    BigDecimal low = open;
-
-                    for (MarketQuote q : quotes) {
-                        if (q.getPrice().compareTo(high) > 0) high = q.getPrice();
-                        if (q.getPrice().compareTo(low) < 0) low = q.getPrice();
-                    }
-
-                    // Ignorer les buckets figés 0-mouvement en DB sans mouvement de marché réel
-                    if (quotes.size() > 1 || high.compareTo(low) > 0) {
-                        BigDecimal volume = BigDecimal.valueOf(quotes.size());
-                        upsertCandle(symbol, "1", start, open, high, low, close, volume);
-                    }
-                }
-            }
+        synchronized Snapshot consumeIfDirty() {
+            if (!dirty) return null;
+            dirty = false;
+            return new Snapshot(open, high, low, close, ticks);
         }
     }
 
-    private void upsertCandle(String symbol, String resolution, Instant ts,
-                              BigDecimal open, BigDecimal high, BigDecimal low, BigDecimal close, BigDecimal volume) {
-        Optional<MarketCandle> existing = candleRepository.findBySymbolAndResolutionAndTs(symbol, resolution, ts);
-        if (existing.isPresent()) {
-            MarketCandle c = existing.get();
-            if (high.compareTo(c.getHigh()) > 0) c.setHigh(high);
-            if (low.compareTo(c.getLow()) < 0) c.setLow(low);
-            c.setClose(close);
-            c.setVolume(c.getVolume().add(volume));
-            candleRepository.save(c);
+    private record Snapshot(BigDecimal open, BigDecimal high, BigDecimal low, BigDecimal close, long ticks) {}
+
+    private final Map<CandleKey, CandleAccumulator> memoryBuckets = new ConcurrentHashMap<>();
+
+    /**
+     * Appelé en O(1) depuis MarketDataIngestionService à chaque tick live reçu.
+     * Zéro accès base de données, zéro blocage du thread WebSocket.
+     */
+    public void recordTick(String rawSymbol, BigDecimal price, Instant ts) {
+        if (rawSymbol == null || price == null || price.compareTo(BigDecimal.ZERO) <= 0) {
+            return;
+        }
+        String symbol = rawSymbol.trim().toUpperCase();
+        long epochSec = (ts != null ? ts : Instant.now()).getEpochSecond();
+        long bucketSec = (epochSec / 60) * 60;
+
+        CandleKey key = new CandleKey(symbol, bucketSec);
+        CandleAccumulator acc = memoryBuckets.get(key);
+        if (acc == null) {
+            CandleAccumulator created = new CandleAccumulator(price);
+            CandleAccumulator raced = memoryBuckets.putIfAbsent(key, created);
+            if (raced != null) {
+                raced.update(price);
+            }
         } else {
-            MarketCandle c = MarketCandle.builder()
-                    .symbol(symbol)
-                    .resolution(resolution)
-                    .ts(ts)
-                    .open(open)
-                    .high(high)
-                    .low(low)
-                    .close(close)
-                    .volume(volume)
-                    .build();
-            candleRepository.save(c);
+            acc.update(price);
+        }
+    }
+
+    /**
+     * Persiste uniquement les bougies 1 minute ayant réellement évolué, toutes les 60 s,
+     * en mode batch sans maintenir une longue transaction ouverte sur le pool Hikari.
+     */
+    @Scheduled(fixedDelayString = "${app.market.candle-flush-ms:60000}", initialDelay = 45000)
+    public void aggregateLiveCandles() {
+        if (memoryBuckets.isEmpty()) {
+            return;
+        }
+
+        long currentMinuteStart = (Instant.now().getEpochSecond() / 60) * 60;
+        long pruneBeforeSec = currentMinuteStart - 180; // Conserver 3 minutes glissantes max en RAM
+
+        List<MarketCandle> toSave = new ArrayList<>();
+
+        for (Map.Entry<CandleKey, CandleAccumulator> entry : memoryBuckets.entrySet()) {
+            CandleKey key = entry.getKey();
+            CandleAccumulator acc = entry.getValue();
+
+            if (key.bucketSec() < pruneBeforeSec) {
+                memoryBuckets.remove(key, acc);
+                continue;
+            }
+
+            Snapshot snap = acc.consumeIfDirty();
+            if (snap == null) {
+                continue;
+            }
+
+            // Ignorer les buckets figés 0-mouvement avec 1 seul tick
+            if (snap.ticks() <= 1 && snap.high().compareTo(snap.low()) == 0) {
+                continue;
+            }
+
+            try {
+                Instant bucketTs = Instant.ofEpochSecond(key.bucketSec());
+                Optional<MarketCandle> existing = candleRepository.findBySymbolAndResolutionAndTs(
+                        key.symbol(), "1", bucketTs);
+                if (existing.isPresent()) {
+                    MarketCandle c = existing.get();
+                    if (snap.high().compareTo(c.getHigh()) > 0) c.setHigh(snap.high());
+                    if (snap.low().compareTo(c.getLow()) < 0) c.setLow(snap.low());
+                    c.setClose(snap.close());
+                    c.setVolume(BigDecimal.valueOf(snap.ticks()));
+                    toSave.add(c);
+                } else {
+                    toSave.add(MarketCandle.builder()
+                            .symbol(key.symbol())
+                            .resolution("1")
+                            .ts(bucketTs)
+                            .open(snap.open())
+                            .high(snap.high())
+                            .low(snap.low())
+                            .close(snap.close())
+                            .volume(BigDecimal.valueOf(snap.ticks()))
+                            .build());
+                }
+            } catch (Exception ex) {
+                log.debug("[CANDLE AGG] Ignoré pour {} : {}", key.symbol(), ex.getMessage());
+            }
+        }
+
+        if (!toSave.isEmpty()) {
+            try {
+                candleRepository.saveAll(toSave);
+            } catch (Exception ex) {
+                log.debug("[CANDLE AGG] Erreur batch save ({} bougies) : {}", toSave.size(), ex.getMessage());
+            }
         }
     }
 }

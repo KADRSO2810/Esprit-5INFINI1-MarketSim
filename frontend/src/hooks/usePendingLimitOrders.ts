@@ -31,7 +31,7 @@ export function symbolsMatch(a: string, b: string): boolean {
  */
 export function usePendingLimitOrders(
   sessionId = 0,
-  pollIntervalMs = 10000,
+  pollIntervalMs = 25000,
   enabled = true
 ) {
   const [orders, setOrders] = useState<LimitOrder[]>([]);
@@ -91,7 +91,9 @@ export function usePendingLimitOrders(
     const timer =
       pollIntervalMs > 0
         ? window.setInterval(() => {
-            void refresh(true);
+            if (!document.hidden) {
+              void refresh(true);
+            }
           }, pollIntervalMs)
         : null;
 

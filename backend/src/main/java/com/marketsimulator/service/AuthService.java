@@ -11,6 +11,7 @@ import com.marketsimulator.exception.AccountBannedException;
 import com.marketsimulator.exception.EmailAlreadyExistsException;
 import com.marketsimulator.repository.EmailVerificationTokenRepository;
 import com.marketsimulator.repository.UserRepository;
+import com.marketsimulator.security.CustomUserDetailsService;
 import com.marketsimulator.security.JwtTokenProvider;
 import com.marketsimulator.service.mail.MarketSimMailService;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,9 @@ public class AuthService {
 
     @Autowired(required = false)
     private MarketSimMailService marketSimMailService;
+
+    @Autowired(required = false)
+    private CustomUserDetailsService customUserDetailsService;
 
     @Transactional
     public RegisterResponse register(RegisterRequest request) {
@@ -157,6 +161,7 @@ public class AuthService {
             user.setBanReason(null);
             user.setBannedByEmail(null);
             userRepository.save(user);
+            if (customUserDetailsService != null) customUserDetailsService.evictUser(user.getEmail());
         }
 
         String token = jwtTokenProvider.generateToken(user.getEmail(), user.getRole().name(), user.safeTokenVersion());

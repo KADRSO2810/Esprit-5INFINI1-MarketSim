@@ -198,8 +198,16 @@ public class ExpertSignalService {
                         .result("SL_HIT").profitPct(-1.36).closedAt("Stop-Loss bouclier déclenché (-1.36%)").build()
         ));
 
-        // Fast non-blocking initial statistical computation from available DB/quote caches
-        refreshQuantitativeSignals(false, isWeekendNow());
+        // Calcul initial exécuté en arrière-plan après démarrage (évite de bloquer l'ouverture de Tomcat)
+        Thread warmThread = new Thread(() -> {
+            try {
+                refreshQuantitativeSignals(false, isWeekendNow());
+            } catch (Exception ex) {
+                log.debug("[EXPERT SIGNALS] Pré-calcul initial différé ignoré : {}", ex.getMessage());
+            }
+        }, "expert-signals-warmup");
+        warmThread.setDaemon(true);
+        warmThread.start();
     }
 
     // ─────────────────────────────────────────────────────────────────────────────

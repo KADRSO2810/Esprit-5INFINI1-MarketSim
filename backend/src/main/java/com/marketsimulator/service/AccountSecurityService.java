@@ -13,10 +13,12 @@ import com.marketsimulator.exception.ResourceNotFoundException;
 import com.marketsimulator.repository.EmailVerificationTokenRepository;
 import com.marketsimulator.repository.PasswordResetTokenRepository;
 import com.marketsimulator.repository.UserRepository;
+import com.marketsimulator.security.CustomUserDetailsService;
 import com.marketsimulator.security.JwtTokenProvider;
 import com.marketsimulator.service.mail.MarketSimMailService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -49,6 +51,9 @@ public class AccountSecurityService {
     private final PasswordEncoder passwordEncoder;
     private final JwtTokenProvider jwtTokenProvider;
     private final MarketSimMailService mailService;
+
+    @Autowired(required = false)
+    private CustomUserDetailsService customUserDetailsService;
 
     @Value("${app.google.client-id:}")
     private String googleClientId;
@@ -136,6 +141,7 @@ public class AccountSecurityService {
         user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
         user.setTokenVersion(user.safeTokenVersion() + 1);
         userRepository.save(user);
+        if (customUserDetailsService != null) customUserDetailsService.evictUser(user.getEmail());
 
         resetToken.setUsed(true);
         passwordResetTokenRepository.save(resetToken);
@@ -282,6 +288,7 @@ public class AccountSecurityService {
             }
             if (changed) {
                 userRepository.save(existing);
+                if (customUserDetailsService != null) customUserDetailsService.evictUser(existing.getEmail());
             }
 
             if (existing.getId() != null) {
@@ -434,6 +441,7 @@ public class AccountSecurityService {
             user.setEmailVerified(true);
         }
         userRepository.save(user);
+        if (customUserDetailsService != null) customUserDetailsService.evictUser(user.getEmail());
 
         mailService.sendPasswordChangedNotice(user);
         log.info("Mot de passe réinitialisé directement via Google pour {}", user.getEmail());

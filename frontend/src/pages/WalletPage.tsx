@@ -55,7 +55,11 @@ export const WalletPage: React.FC = () => {
 
   useEffect(() => {
     refreshWallet();
-    const timer = setInterval(refreshWallet, 8000);
+    const timer = setInterval(() => {
+      if (!document.hidden) {
+        void refreshWallet();
+      }
+    }, 25000);
     return () => clearInterval(timer);
   }, [refreshWallet]);
 

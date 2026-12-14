@@ -53,23 +53,26 @@ public class MarketRealtimeSyncService {
     private final AtomicInteger stockCursor = new AtomicInteger(0);
     private final AtomicInteger multiAssetCursor = new AtomicInteger(0);
 
-    @Scheduled(fixedDelay = 4500, initialDelay = 900)
+    @Scheduled(fixedDelayString = "${app.market.realtime-sync-ms:15000}", initialDelay = 6000)
     public void syncRealtimeMarketQuotes() {
         List<String> nonCryptoStocks = ingestionService.getWatchlist().stream()
                 .filter(s -> !isCrypto(s))
                 .toList();
 
-        // Au premier passage : resynchroniser immédiatement TOUTES les actions DB_CLOSE au vrai dernier cours
+        // Au premier passage : resynchroniser les actions au vrai dernier cours (différé de 6 s après boot)
         if (!initialSyncDone.getAndSet(true)) {
             syncAllInitialEquities(nonCryptoStocks);
             syncForexSubset(FOREX_PAIRS.size());
             return;
         }
 
-        // Cycles continus : 4 actions + 2 Forex + 2 Commodities + 2 Obligations à chaque tick (4.5s)
-        syncStockBatch(nonCryptoStocks, 4);
+        // Si le marché actions US est fermé et que les cours de clôture sont déjà en mémoire,
+        // éviter des appels HTTP Yahoo redondants toutes les 15 s
+        if (com.marketsimulator.util.UsMarketCalendar.isAnyEquitySessionOpen(Instant.now())) {
+            syncStockBatch(nonCryptoStocks, 3);
+        }
         syncForexSubset(2);
-        syncCommodityAndBondBatch(2);
+        syncCommodityAndBondBatch(1);
     }
 
     private void syncAllInitialEquities(List<String> stocks) {

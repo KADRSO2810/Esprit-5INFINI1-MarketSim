@@ -65,7 +65,11 @@ export const LiveMarketTickerTape: React.FC = () => {
     };
 
     fetchRealQuotes();
-    const interval = setInterval(fetchRealQuotes, 10000);
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        void fetchRealQuotes();
+      }
+    }, 30000);
     return () => {
       isMounted = false;
       clearInterval(interval);

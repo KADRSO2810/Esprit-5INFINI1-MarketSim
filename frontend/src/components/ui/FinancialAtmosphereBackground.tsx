@@ -123,6 +123,12 @@ export const FinancialAtmosphereBackground: React.FC = () => {
 
     const draw = (now: number) => {
       if (paused) return;
+      if (now - lastTime < 33 && elapsed > 0) {
+        if (!prefersReducedMotion) {
+          animId = requestAnimationFrame(draw);
+        }
+        return;
+      }
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       if (!prefersReducedMotion) {

@@ -96,7 +96,7 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
     orders: allPendingOrders,
     cancellingId,
     cancelOrder,
-  } = usePendingLimitOrders(0, 8000);
+  } = usePendingLimitOrders(0, 25000);
 
   const symbolPendingOrders = allPendingOrders.filter((o) => symbolsMatch(o.symbol, symbol));
   const otherPendingCount = Math.max(0, allPendingOrders.length - symbolPendingOrders.length);
@@ -136,7 +136,11 @@ export const OrderBookWidget: React.FC<OrderBookWidgetProps> = ({
       void fetchBook();
     };
     window.addEventListener(PENDING_ORDERS_UPDATED_EVENT, onPendingChanged);
-    const interval = setInterval(fetchBook, 3500);
+    const interval = setInterval(() => {
+      if (!document.hidden) {
+        void fetchBook();
+      }
+    }, 12000);
     return () => {
       window.removeEventListener(PENDING_ORDERS_UPDATED_EVENT, onPendingChanged);
       clearInterval(interval);

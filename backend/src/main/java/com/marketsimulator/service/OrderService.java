@@ -43,6 +43,10 @@ public class OrderService {
     @Lazy
     private FinnhubCandleService finnhubCandleService;
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    @Lazy
+    private RiskService riskService;
+
     @Value("${app.trading.max-quote-age-sec:30}")
     private long maxQuoteAgeSec;
 
@@ -182,6 +186,9 @@ public class OrderService {
         // Post-Trade Risk Monitoring & Audit
         if (riskAnalyticsService != null) {
             riskAnalyticsService.evaluatePostTradeRisk(portfolio, trade);
+        }
+        if (riskService != null) {
+            riskService.evictRiskCache(userId);
         }
 
         log.info("[TRADE] userId={} sessionId={} {} {} {} @ {}", userId, sId, side, quantity, symbol, price);

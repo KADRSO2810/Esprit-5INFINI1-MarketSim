@@ -169,8 +169,10 @@ export const FloatingChatBubble: React.FC = () => {
     loadSummary(true);
     loadFriends();
     const interval = window.setInterval(() => {
-      loadSummary(false);
-    }, 10000);
+      if (!document.hidden) {
+        loadSummary(false);
+      }
+    }, 30000);
     return () => window.clearInterval(interval);
   }, [user, loadSummary, loadFriends]);
 

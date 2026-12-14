@@ -24,6 +24,8 @@ import java.security.SecureRandom;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Service
 @RequiredArgsConstructor
@@ -44,6 +46,9 @@ public class ArenaGameRoomService {
 
     // Cache timelines in memory by roomCode + ":" + sessionIndex + ":" + timeframe for fast stepping
     private final Map<String, HistoricalArenaDataService.TimelineGrid> timelineCache = new ConcurrentHashMap<>();
+    private final AtomicBoolean autoPlayLikelyActive = new AtomicBoolean(false);
+    private final AtomicLong lastIdleAutoPlayDbCheckMs = new AtomicLong(0L);
+    private static final long IDLE_AUTO_PLAY_CHECK_INTERVAL_MS = 30_000L;
 
     public List<ArenaRoomSummaryDto> listRooms() {
         return roomRepository.findTop25ByOrderByCreatedAtDesc().stream()
@@ -273,7 +278,12 @@ public class ArenaGameRoomService {
                 }
                 room.setStatus(ArenaRoomStatus.ACTIVE);
                 room.setOrdersFrozen(false);
-                if (req.getAutoPlay() != null) room.setAutoPlay(req.getAutoPlay());
+                if (req.getAutoPlay() != null) {
+                    room.setAutoPlay(req.getAutoPlay());
+                    if (Boolean.TRUE.equals(req.getAutoPlay())) {
+                        autoPlayLikelyActive.set(true);
+                    }
+                }
                 room.setLastTickAt(System.currentTimeMillis());
                 appendRoomEvent(room, "GM_MOMENT", "INFO", "Coup d'envoi Meneur de Jeu",
                         "Séance ouverte au trading historique multi-actifs.", actorName, grid);
@@ -314,6 +324,9 @@ public class ArenaGameRoomService {
             case "TOGGLE_AUTO_PLAY" -> {
                 boolean nextAuto = req.getAutoPlay() != null ? req.getAutoPlay() : !Boolean.TRUE.equals(room.getAutoPlay());
                 room.setAutoPlay(nextAuto);
+                if (nextAuto) {
+                    autoPlayLikelyActive.set(true);
+                }
                 if (nextAuto && room.getStatus() == ArenaRoomStatus.LOBBY) {
                     room.setStatus(ArenaRoomStatus.ACTIVE);
                 } else if (nextAuto && room.getStatus() == ArenaRoomStatus.PAUSED) {
@@ -731,15 +744,30 @@ public class ArenaGameRoomService {
 
     @Scheduled(fixedDelay = 1400)
     public void autoPlayScheduler() {
+        long now = System.currentTimeMillis();
+        if (!autoPlayLikelyActive.get()) {
+            long lastCheck = lastIdleAutoPlayDbCheckMs.get();
+            if ((now - lastCheck) < IDLE_AUTO_PLAY_CHECK_INTERVAL_MS) {
+                return; // Zéro requête TiDB quand aucune salle Arena n'est en auto-play
+            }
+            if (!lastIdleAutoPlayDbCheckMs.compareAndSet(lastCheck, now)) {
+                return;
+            }
+        }
+
         List<ArenaGameRoom> autoRooms;
         try {
             autoRooms = roomRepository.findByStatusAndAutoPlayTrue(ArenaRoomStatus.ACTIVE);
         } catch (Exception ex) {
             return;
         }
-        if (autoRooms.isEmpty()) return;
+        if (autoRooms.isEmpty()) {
+            autoPlayLikelyActive.set(false);
+            lastIdleAutoPlayDbCheckMs.set(now);
+            return;
+        }
+        autoPlayLikelyActive.set(true);
 
-        long now = System.currentTimeMillis();
         for (ArenaGameRoom room : autoRooms) {
             try {
                 long intervalMs = switch (room.getPlaybackSpeed()) {

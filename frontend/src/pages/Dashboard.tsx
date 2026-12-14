@@ -397,9 +397,11 @@ export const Dashboard: React.FC = () => {
     refreshPortfolio();
     refreshRisk();
     const interval = setInterval(() => {
-      refreshPortfolio();
-      refreshRisk();
-    }, 10_000);
+      if (!document.hidden) {
+        refreshPortfolio();
+        refreshRisk();
+      }
+    }, 30_000);
     return () => clearInterval(interval);
   }, [refreshPortfolio, refreshRisk]);
 

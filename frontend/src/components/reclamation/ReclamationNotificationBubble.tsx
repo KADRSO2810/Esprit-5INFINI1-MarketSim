@@ -122,7 +122,11 @@ export const ReclamationNotificationBubble: React.FC = () => {
       return;
     }
     fetchUnread(true);
-    const interval = window.setInterval(() => fetchUnread(false), 10000);
+    const interval = window.setInterval(() => {
+      if (!document.hidden) {
+        fetchUnread(false);
+      }
+    }, 30000);
     return () => window.clearInterval(interval);
   }, [user, fetchUnread]);
 

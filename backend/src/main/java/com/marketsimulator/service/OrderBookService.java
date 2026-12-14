@@ -1,6 +1,7 @@
 package com.marketsimulator.service;
 
 import com.marketsimulator.domain.AssetClass;
+import com.marketsimulator.util.TtlCache;
 import com.marketsimulator.domain.LimitOrder;
 import com.marketsimulator.dto.MarketOrderRequest;
 import com.marketsimulator.dto.orderbook.OrderBookDto;
@@ -17,6 +18,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
 
@@ -34,12 +36,41 @@ public class OrderBookService {
     @Lazy
     private PreTradeRiskService preTradeRiskService;
 
+    private final TtlCache<String, OrderBookDto> orderBookCache =
+            new TtlCache<>(100, Duration.ofSeconds(3));
+
+    private final TtlCache<String, List<LimitOrder>> pendingOrdersCache =
+            new TtlCache<>(500, Duration.ofSeconds(10));
+
+    public void evictOrderBookCaches(String symbol, Long userId, Long sessionId) {
+        if (symbol != null) {
+            orderBookCache.invalidate(symbol.trim().toUpperCase());
+        } else {
+            orderBookCache.invalidateAll();
+        }
+        if (userId != null) {
+            pendingOrdersCache.invalidate(userId + ":" + (sessionId != null ? sessionId : 0L));
+        } else {
+            pendingOrdersCache.invalidateAll();
+        }
+    }
+
     /**
      * Génère un carnet d'ordres Level 2 (profondeur de marché) temps réel
      * centré sur le cours réel de l'actif, en intégrant les ordres limites en attente.
      */
     public OrderBookDto getOrderBook(String rawSymbol) {
         String symbol = rawSymbol.trim().toUpperCase();
+        OrderBookDto cached = orderBookCache.getIfPresent(symbol);
+        if (cached != null) {
+            return cached;
+        }
+        OrderBookDto computed = computeOrderBook(symbol);
+        orderBookCache.put(symbol, computed);
+        return computed;
+    }
+
+    private OrderBookDto computeOrderBook(String symbol) {
         AssetClass assetClass = AssetClass.EQUITY;
         if (multiAssetMarketService != null) {
             try {
@@ -182,12 +213,21 @@ public class OrderBookService {
                 .createdAt(Instant.now())
                 .build();
 
-        return limitOrderRepository.save(order);
+        LimitOrder saved = limitOrderRepository.save(order);
+        evictOrderBookCaches(symbol, userId, sId);
+        return saved;
     }
 
     public List<LimitOrder> getPendingOrders(Long userId, Long sessionId) {
         long sId = (sessionId != null) ? sessionId : 0L;
-        return limitOrderRepository.findByUserIdAndSessionIdAndStatus(userId, sId, "PENDING");
+        String cacheKey = userId + ":" + sId;
+        List<LimitOrder> cached = pendingOrdersCache.getIfPresent(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        List<LimitOrder> orders = limitOrderRepository.findByUserIdAndSessionIdAndStatus(userId, sId, "PENDING");
+        pendingOrdersCache.put(cacheKey, orders);
+        return orders;
     }
 
     @Transactional
@@ -198,6 +238,7 @@ public class OrderBookService {
             if (order.getUserId().equals(userId) && "PENDING".equals(order.getStatus())) {
                 order.setStatus("CANCELLED");
                 limitOrderRepository.save(order);
+                evictOrderBookCaches(order.getSymbol(), userId, order.getSessionId());
                 return true;
             }
         }
