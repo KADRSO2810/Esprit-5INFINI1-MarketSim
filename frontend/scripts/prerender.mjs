@@ -253,6 +253,51 @@ function buildPrivacyPrerenderHtml() {
   `.trim();
 }
 
+function buildDownloadPrerenderHtml() {
+  return `
+    <div class="min-h-screen bg-surface-0 text-ink-primary py-12 px-4 sm:px-6">
+      <div class="max-w-4xl mx-auto space-y-6">
+        <header class="flex items-center justify-between">
+          <a href="/" class="font-display font-bold text-xl text-ink-primary">${escapeHtml(
+            landingData.brand.fullName
+          )}</a>
+          <a href="/" class="text-xs font-semibold text-ink-secondary">Accueil</a>
+        </header>
+        <main class="workstation-panel rounded-3xl p-8 space-y-5">
+          <h1 class="text-2xl sm:text-3xl font-bold text-ink-primary">Télécharger MarketSim Quant sur Mobile</h1>
+          <p class="text-sm text-ink-secondary">Téléchargez gratuitement l’APK Android officiel signé via GitHub Releases (vérification SHA-256 incluse) ou installez la PWA gratuite sur iPhone depuis Safari.</p>
+          <p class="text-xs text-ink-tertiary">Simulation pédagogique à capital virtuel — aucun conseil en investissement financier.</p>
+          <p><a href="https://github.com/KADRSO2810/Esprit-5INFINI1-MarketSim/releases" class="text-accent font-semibold">Accéder aux releases GitHub officielles</a></p>
+        </main>
+      </div>
+    </div>
+  `.trim();
+}
+
+function buildSupportPrerenderHtml() {
+  return `
+    <div class="min-h-screen bg-surface-0 text-ink-primary py-12 px-4 sm:px-6">
+      <div class="max-w-3xl mx-auto space-y-6">
+        <header class="flex items-center justify-between">
+          <a href="/" class="font-display font-bold text-xl text-ink-primary">${escapeHtml(
+            landingData.brand.fullName
+          )}</a>
+          <a href="/" class="text-xs font-semibold text-ink-secondary">Accueil</a>
+        </header>
+        <main class="workstation-panel rounded-3xl p-8 space-y-5">
+          <h1 class="text-2xl font-bold text-ink-primary">Support &amp; Suppression de compte — MarketSim Quant</h1>
+          <p class="text-sm text-ink-secondary">Assistance officielle pour la Web App, l’APK Android et la PWA iOS, signalement de bugs et procédure publique de suppression définitive de compte et de données personnelles (sous 30 jours maximum).</p>
+          <section id="suppression-compte" class="space-y-2">
+            <h2 class="text-base font-bold text-ink-primary">Supprimer votre compte</h2>
+            <p class="text-sm text-ink-secondary">Depuis l’application mobile : Menu → Profil &amp; Réglages → Supprimer mon compte. Depuis le Web : module Réclamations ou adresse d’assistance affichée sur l’écran Google OAuth.</p>
+          </section>
+          <p class="text-xs text-ink-tertiary">Simulation pédagogique à capital virtuel — aucun conseil en investissement financier.</p>
+        </main>
+      </div>
+    </div>
+  `.trim();
+}
+
 function replaceMetaAndCanonical(html, { title, description, canonicalUrl, ogImage, jsonLdTags }) {
   let out = html;
 
@@ -316,6 +361,8 @@ function updateRobotsAndSitemap(baseUrl) {
     "# MarketSim Quant — Directives d'indexation robots.txt",
     'User-agent: *',
     'Allow: /',
+    'Allow: /telecharger',
+    'Allow: /support',
     'Allow: /privacy',
     'Allow: /login',
     'Allow: /register',
@@ -335,6 +382,18 @@ function updateRobotsAndSitemap(baseUrl) {
     <lastmod>${todayIso}</lastmod>
     <changefreq>weekly</changefreq>
     <priority>1.0</priority>
+  </url>
+  <url>
+    <loc>${baseUrl}/telecharger</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>${baseUrl}/support</loc>
+    <lastmod>${todayIso}</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.6</priority>
   </url>
   <url>
     <loc>${baseUrl}/privacy</loc>
@@ -405,6 +464,36 @@ function main() {
   const privacyHtmlPath = path.join(privacyDir, 'index.html');
   fs.writeFileSync(privacyHtmlPath, privacyFinal, 'utf8');
 
+  // 2b. Prérendu de la page de téléchargement mobile (/telecharger)
+  const downloadDir = path.join(DIST_DIR, 'telecharger');
+  fs.mkdirSync(downloadDir, { recursive: true });
+  const downloadWithHead = replaceMetaAndCanonical(baseTemplate, {
+    title: 'Télécharger MarketSim Quant Mobile — APK Android signé & PWA iOS',
+    description:
+      'Téléchargez gratuitement l’application Android MarketSim Quant (APK signé officiel via GitHub Releases avec checksum SHA-256) ou installez la PWA sur iPhone depuis Safari.',
+    canonicalUrl: `${siteUrl}/telecharger`,
+    ogImage,
+    jsonLdTags: '',
+  });
+  const downloadFinal = injectRootHtml(downloadWithHead, buildDownloadPrerenderHtml());
+  const downloadHtmlPath = path.join(downloadDir, 'index.html');
+  fs.writeFileSync(downloadHtmlPath, downloadFinal, 'utf8');
+
+  // 2c. Prérendu de la page Support & Suppression de compte (/support)
+  const supportDir = path.join(DIST_DIR, 'support');
+  fs.mkdirSync(supportDir, { recursive: true });
+  const supportWithHead = replaceMetaAndCanonical(baseTemplate, {
+    title: 'Support & Suppression de compte — MarketSim Quant',
+    description:
+      'Assistance MarketSim Quant (Web, APK Android, PWA iOS), signalement de bugs et procédure publique de suppression définitive de compte et données.',
+    canonicalUrl: `${siteUrl}/support`,
+    ogImage,
+    jsonLdTags: '',
+  });
+  const supportFinal = injectRootHtml(supportWithHead, buildSupportPrerenderHtml());
+  const supportHtmlPath = path.join(supportDir, 'index.html');
+  fs.writeFileSync(supportHtmlPath, supportFinal, 'utf8');
+
   // 3. Synchronisation dynamique de robots.txt et sitemap.xml avec VITE_SITE_URL
   updateRobotsAndSitemap(siteUrl);
 
@@ -414,6 +503,12 @@ function main() {
       'utf8'
     )} B), dist/privacy/index.html (${Buffer.byteLength(
       privacyFinal,
+      'utf8'
+    )} B), dist/telecharger/index.html (${Buffer.byteLength(
+      downloadFinal,
+      'utf8'
+    )} B), dist/support/index.html (${Buffer.byteLength(
+      supportFinal,
       'utf8'
     )} B), robots.txt & sitemap.xml mis à jour.`
   );

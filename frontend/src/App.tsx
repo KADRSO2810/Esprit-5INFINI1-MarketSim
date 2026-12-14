@@ -7,6 +7,7 @@ import { GlobalTransitionProvider, QuantOrbitalLoader } from './components/motio
 import { ToastProvider } from './components/ui/ToastContext';
 import { AuthTransitionProvider } from './components/auth';
 import { ProtectedRoute } from './components/ProtectedRoute';
+import { IosPwaInstallBanner } from './components/pwa/IosPwaInstallBanner';
 
 // Code-splitting par route (réduit drastiquement le chunk initial < 500 Ko gzip)
 const LandingPage = lazy(() =>
@@ -28,6 +29,12 @@ const MobileGoogleAuthPage = lazy(() =>
 );
 const PrivacyPolicyPage = lazy(() =>
   import('./pages/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage }))
+);
+const DownloadAppPage = lazy(() =>
+  import('./pages/DownloadAppPage').then((m) => ({ default: m.DownloadAppPage }))
+);
+const SupportPage = lazy(() =>
+  import('./pages/SupportPage').then((m) => ({ default: m.SupportPage }))
 );
 const Dashboard = lazy(() => import('./pages/Dashboard').then((m) => ({ default: m.Dashboard })));
 const WalletPage = lazy(() => import('./pages/WalletPage').then((m) => ({ default: m.WalletPage })));
@@ -96,6 +103,8 @@ export const App: React.FC = () => {
                       <Route path="/reset-password" element={<ResetPasswordPage />} />
                       <Route path="/verify-email" element={<VerifyEmailPage />} />
                       <Route path="/mobile-google-auth" element={<MobileGoogleAuthPage />} />
+                      <Route path="/telecharger" element={<DownloadAppPage />} />
+                      <Route path="/support" element={<SupportPage />} />
                       <Route path="/privacy" element={<PrivacyPolicyPage />} />
 
                       {/* Routes protégées */}
@@ -257,6 +266,7 @@ export const App: React.FC = () => {
                       <Route path="*" element={<Navigate to="/" replace />} />
                     </Routes>
                   </Suspense>
+                  <IosPwaInstallBanner />
                 </AuthTransitionProvider>
               </GlobalTransitionProvider>
             </AuthProvider>

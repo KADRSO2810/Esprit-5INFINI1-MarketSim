@@ -1,0 +1,58 @@
+{
+  "expo": {
+    "name": "MarketSim Quant",
+    "slug": "marketsim-quant",
+    "scheme": "marketsim",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "backgroundColor": "#070B14",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#060A13"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.marketsimulator.quant",
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "Déverrouiller votre terminal MarketSim Quant avec Face ID."
+      }
+    },
+    "android": {
+      "package": "com.marketsimulator.quant",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#060A13",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "permissions": [
+        "USE_BIOMETRIC",
+        "USE_FINGERPRINT",
+        "VIBRATE",
+        "POST_NOTIFICATIONS"
+      ],
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-local-authentication",
+      "expo-notifications",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#060A13",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200
+        }
+      ],
+      "expo-web-browser"
+    ]
+  }
+}

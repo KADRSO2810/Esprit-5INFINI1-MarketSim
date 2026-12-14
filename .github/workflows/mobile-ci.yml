@@ -1,0 +1,103 @@
+name: Mobile CI (Typecheck, Bundle & Android Prebuild)
+
+on:
+  push:
+    branches: [main, master, mohamedaziz_ayachi]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ci.yml'
+  pull_request:
+    branches: [main, master, mohamedaziz_ayachi]
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/mobile-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mobile-verify:
+    name: Mobile Verification (Node 22 · Hermes · Prebuild)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install mobile dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Verify versioning & production/dev Expo config
+        run: |
+          node -e "
+            const assert = require('assert');
+            const { computeAndroidVersion } = require('./scripts/compute-version');
+            assert.deepStrictEqual(computeAndroidVersion({ rawVersion: 'v1.0.0' }), { versionName: '1.0.0', versionCode: 10000 });
+            assert.deepStrictEqual(computeAndroidVersion({ rawVersion: 'v1.2.3' }), { versionName: '1.2.3', versionCode: 10203 });
+            process.env.APP_ENV = 'production';
+            process.env.APP_VERSION = 'v1.0.0';
+            const cfg = require('./app.config.js')();
+            assert.strictEqual(cfg.android.package, 'com.marketsimulator.quant');
+            assert.strictEqual(cfg.android.versionCode, 10000);
+            console.log('Expo production config check: PASS');
+          "
+
+      - name: Check for forbidden cleartext URLs or keystore files in mobile/
+        run: |
+          if find . -maxdepth 3 \( -name '*.keystore' -o -name '*.jks' -o -name '*.p12' -o -name 'google-services.json' -o -name 'GoogleService-Info.plist' \) -not -path './node_modules/*' | grep -q .; then
+            echo "ERREUR SECURITE : fichier secret/keystore détecté dans mobile/" >&2
+            exit 1
+          fi
+          if grep -rnE "http://(localhost|127\.0\.0\.1|10\.0\.2\.2|192\.168\.)" src/; then
+            echo "ERREUR SECURITE : URL locale non chiffrée codée en dur dans mobile/src/" >&2
+            exit 1
+          fi
+
+      - name: Verify Android Hermes production bundle export
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          APP_ENV: production
+          APP_VERSION: v1.0.0
+          EXPO_PUBLIC_APP_ENV: production
+          EXPO_PUBLIC_API_URL: https://marketsim-api.onrender.com
+          EXPO_PUBLIC_WS_URL: wss://marketsim-api.onrender.com/ws
+          EXPO_PUBLIC_WEB_URL: https://marketsim-2jp.pages.dev
+        run: |
+          npx expo export --platform android --output-dir .expo-export-check
+          ls -lh .expo-export-check/_expo/static/js/android/*.hbc
+          rm -rf .expo-export-check
+
+      - name: Verify Android native prebuild & release hardening plugin
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          APP_ENV: production
+          APP_VERSION: v1.0.0
+          ANDROID_SPLIT_APKS: 'true'
+        run: |
+          npx expo prebuild --platform android --clean --no-install
+          grep -q 'com.marketsimulator.quant' android/app/build.gradle
+          grep -q 'MARKETSIM_RELEASE_SIGNING' android/app/build.gradle
+          grep -q 'android.enableMinifyInReleaseBuilds=true' android/gradle.properties
+          grep -q 'android:usesCleartextTraffic="false"' android/app/src/main/AndroidManifest.xml
+          grep -q 'android:allowBackup="false"' android/app/src/main/AndroidManifest.xml
+          echo "Android prebuild hardening check: PASS"

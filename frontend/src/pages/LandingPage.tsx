@@ -106,6 +106,9 @@ export const LandingPage: React.FC = () => {
             <a href="#faq" className="hover:text-ink-primary transition-colors whitespace-nowrap">
               FAQ
             </a>
+            <Link to="/telecharger" className="hover:text-ink-primary transition-colors whitespace-nowrap">
+              App Mobile
+            </Link>
             <Link to="/privacy" className="hover:text-ink-primary transition-colors whitespace-nowrap">
               Confidentialité
             </Link>
@@ -541,6 +544,12 @@ export const LandingPage: React.FC = () => {
               </Link>
               <Link to="/login" className="hover:text-ink-primary transition-colors">
                 Connexion
+              </Link>
+              <Link to="/telecharger" className="hover:text-ink-primary transition-colors">
+                Télécharger l&apos;App Mobile
+              </Link>
+              <Link to="/support" className="hover:text-ink-primary transition-colors">
+                Support &amp; Suppression de compte
               </Link>
               <Link to="/privacy" className="hover:text-ink-primary transition-colors">
                 Politique de confidentialité

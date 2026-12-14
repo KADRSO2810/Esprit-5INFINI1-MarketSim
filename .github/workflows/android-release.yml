@@ -1,0 +1,264 @@
+name: Android Release APK (PLAN ZERO · Signed GitHub Release)
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version semver à compiler (ex: v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+        type: string
+      publish_release:
+        description: 'Publier sur GitHub Releases (décocher pour un test à blanc / artifact uniquement)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-signed-apk:
+    name: Build & Sign Android Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify required GitHub signing secrets
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=0
+          [ -z "$KS_B64" ] && echo "::error::Secret manquant : ANDROID_KEYSTORE_BASE64" && missing=1
+          [ -z "$KS_PASS" ] && echo "::error::Secret manquant : ANDROID_KEYSTORE_PASSWORD" && missing=1
+          [ -z "$KEY_ALIAS" ] && echo "::error::Secret manquant : ANDROID_KEY_ALIAS" && missing=1
+          [ -z "$KEY_PASS" ] && echo "::error::Secret manquant : ANDROID_KEY_PASSWORD" && missing=1
+          if [ "$missing" -ne 0 ]; then
+            echo "Configurez les 4 secrets dans Settings -> Secrets and variables -> Actions avant de lancer une release." >&2
+            exit 1
+          fi
+
+      - name: Resolve release tag, versionName & versionCode
+        id: ver
+        working-directory: mobile
+        run: |
+          if [ "${{ github.event_name }}" = "push" ]; then
+            RAW_TAG="${GITHUB_REF_NAME}"
+            SHOULD_PUBLISH="true"
+          else
+            RAW_TAG="${{ inputs.version }}"
+            SHOULD_PUBLISH="${{ inputs.publish_release }}"
+          fi
+          case "$RAW_TAG" in
+            v*) TAG_NAME="$RAW_TAG" ;;
+            *) TAG_NAME="v$RAW_TAG" ;;
+          esac
+          PARSED=$(node scripts/compute-version.js "$TAG_NAME")
+          VERSION_NAME=$(node -e "console.log(JSON.parse(process.argv[1]).versionName)" "$PARSED")
+          VERSION_CODE=$(node -e "console.log(JSON.parse(process.argv[1]).versionCode)" "$PARSED")
+          echo "tag_name=$TAG_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "should_publish=$SHOULD_PUBLISH" >> "$GITHUB_OUTPUT"
+          echo "Release résolue : tag=$TAG_NAME versionName=$VERSION_NAME versionCode=$VERSION_CODE publish=$SHOULD_PUBLISH"
+
+      - name: Setup Node.js 22 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup Temurin JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          fi
+
+      - name: Install mobile dependencies & typecheck
+        working-directory: mobile
+        run: |
+          npm ci
+          npm run typecheck
+
+      - name: Prebuild Android release project (R8, API 36, ABI splits)
+        working-directory: mobile
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+          APP_ENV: production
+          APP_VERSION: ${{ steps.ver.outputs.version_name }}
+          ANDROID_VERSION_CODE: ${{ steps.ver.outputs.version_code }}
+          ANDROID_SPLIT_APKS: 'true'
+          EXPO_PUBLIC_APP_ENV: production
+          EXPO_PUBLIC_APP_VERSION: ${{ steps.ver.outputs.version_name }}
+          EXPO_PUBLIC_API_URL: https://marketsim-api.onrender.com
+          EXPO_PUBLIC_WS_URL: wss://marketsim-api.onrender.com/ws
+          EXPO_PUBLIC_WEB_URL: https://marketsim-2jp.pages.dev
+          EXPO_PUBLIC_GITHUB_REPO: ${{ github.repository }}
+        run: |
+          npx expo prebuild --platform android --clean --no-install
+          chmod +x android/gradlew
+
+      - name: Decode release keystore outside repository & verify alias
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/marketsim-release.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          keytool -list -keystore "$KEYSTORE_FILE" -alias "$ANDROID_KEY_ALIAS" -storepass:env ANDROID_KEYSTORE_PASSWORD > /dev/null
+          echo "Keystore décodée et vérifiée (alias valide)."
+
+      - name: Build signed Release APKs (arm64-v8a + universal) with R8
+        working-directory: mobile/android
+        env:
+          NODE_ENV: production
+          APP_ENV: production
+          EXPO_PUBLIC_APP_ENV: production
+          EXPO_PUBLIC_APP_VERSION: ${{ steps.ver.outputs.version_name }}
+          EXPO_PUBLIC_API_URL: https://marketsim-api.onrender.com
+          EXPO_PUBLIC_WS_URL: wss://marketsim-api.onrender.com/ws
+          EXPO_PUBLIC_WEB_URL: https://marketsim-2jp.pages.dev
+          EXPO_PUBLIC_GITHUB_REPO: ${{ github.repository }}
+          REQUIRE_RELEASE_SIGNING: 'true'
+          ANDROID_KEYSTORE_FILE: ${{ runner.temp }}/marketsim-release.keystore
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Collect APKs, verify cryptographic signature & compute SHA-256
+        id: pkg
+        run: |
+          TAG="${{ steps.ver.outputs.tag_name }}"
+          OUT_DIR="${RUNNER_TEMP}/release-out"
+          APK_DIR="mobile/android/app/build/outputs/apk/release"
+          MAPPING_FILE="mobile/android/app/build/outputs/mapping/release/mapping.txt"
+
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          echo "APKs générés :"
+          ls -lh "$APK_DIR"/*.apk
+
+          ARM64_SRC=$(find "$APK_DIR" -maxdepth 1 -name '*arm64-v8a*release*.apk' | head -n 1 || true)
+          UNIV_SRC=$(find "$APK_DIR" -maxdepth 1 -name '*universal*release*.apk' | head -n 1 || true)
+          FALLBACK_SRC=$(find "$APK_DIR" -maxdepth 1 -name 'app-release.apk' | head -n 1 || true)
+
+          if [ -n "$ARM64_SRC" ]; then
+            cp "$ARM64_SRC" "$OUT_DIR/marketsim-quant-${TAG}-arm64-v8a.apk"
+          fi
+          if [ -n "$UNIV_SRC" ]; then
+            cp "$UNIV_SRC" "$OUT_DIR/marketsim-quant-${TAG}-universal.apk"
+          elif [ -n "$FALLBACK_SRC" ] && [ -z "$ARM64_SRC" ]; then
+            cp "$FALLBACK_SRC" "$OUT_DIR/marketsim-quant-${TAG}-universal.apk"
+          fi
+
+          if ! ls "$OUT_DIR"/*.apk >/dev/null 2>&1; then
+            echo "::error::Aucun APK de release trouvé dans $APK_DIR"
+            exit 1
+          fi
+
+          # Vérifier la signature v2/v3 de chaque APK produit
+          APKSIGNER=$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)
+          for apk in "$OUT_DIR"/*.apk; do
+            if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose "$apk"
+            else
+              jarsigner -verify "$apk"
+            fi
+          done
+
+          (cd "$OUT_DIR" && sha256sum *.apk > SHA256SUMS.txt)
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+          if [ -f "$MAPPING_FILE" ]; then
+            echo "mapping_found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "mapping_found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Archive R8 mapping.txt (private workflow artifact for crash deobfuscation)
+        if: steps.pkg.outputs.mapping_found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketsim-r8-mapping-${{ steps.ver.outputs.tag_name }}
+          path: mobile/android/app/build/outputs/mapping/release/mapping.txt
+          retention-days: 90
+
+      - name: Upload signed APKs & SHA256SUMS as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: marketsim-android-apks-${{ steps.ver.outputs.tag_name }}
+          path: ${{ runner.temp }}/release-out/*
+          retention-days: 30
+
+      - name: Publish signed APKs to GitHub Release
+        if: steps.ver.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag_name }}"
+          VNAME="${{ steps.ver.outputs.version_name }}"
+          VCODE="${{ steps.ver.outputs.version_code }}"
+          OUT_DIR="${RUNNER_TEMP}/release-out"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+
+          cat > "$NOTES_FILE" <<EOF
+          ## MarketSim Quant Android — ${TAG}
+
+          - **Version** : \`${VNAME}\` (\`versionCode ${VCODE}\`)
+          - **Package ID** : \`com.marketsimulator.quant\`
+          - **Compatibilité** : Android 7.0+ (API 24 → cible API 36)
+          - **Installation & guide « Sources inconnues »** : https://marketsim-2jp.pages.dev/telecharger
+
+          ### Quel fichier choisir ?
+          - \`marketsim-quant-${TAG}-arm64-v8a.apk\` : **recommandé** pour la grande majorité des smartphones Android récents (plus léger).
+          - \`marketsim-quant-${TAG}-universal.apk\` : compatible avec tous les appareils Android ARM (y compris 32 bits).
+
+          ### Vérification d'intégrité (SHA-256)
+          \`\`\`text
+          $(cat "$OUT_DIR/SHA256SUMS.txt")
+          \`\`\`
+
+          > **Avertissement pédagogique** : MarketSim Quant est un simulateur financier éducatif à capital virtuel (0 € réel). Les analyses affichées ne constituent pas un conseil en investissement.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$OUT_DIR"/* --clobber
+            gh release edit "$TAG" --notes-file "$NOTES_FILE"
+          else
+            gh release create "$TAG" "$OUT_DIR"/* \
+              --title "MarketSim Quant Mobile ${TAG}" \
+              --notes-file "$NOTES_FILE"
+          fi
+
+      - name: Shred temporary keystore from runner
+        if: always()
+        run: |
+          rm -f "${RUNNER_TEMP}/marketsim-release.keystore" "${RUNNER_TEMP}/release-notes.md"
