@@ -102,7 +102,7 @@ jobs:
           npm ci
           npm run typecheck
 
-      - name: Prebuild Android release project (R8, API 36, ABI splits)
+      - name: Prebuild Android release project (R8, compileSdk 37 / targetSdk 36, ABI splits)
         working-directory: mobile
         env:
           CI: '1'

@@ -70,9 +70,10 @@ module.exports = () => {
         'expo-build-properties',
         {
           android: {
-            // Vérifié le 14/12/2026 (developer.android.com) : API 36 (Android 16) requis pour la cible actuelle.
+            // Vérifié le 14/12/2026 : Expo SDK 58 exige compileSdkVersion 37 (Android 17)
+            // tandis que targetSdkVersion 36 (Android 16) répond à l'exigence Android actuelle.
             minSdkVersion: 24,
-            compileSdkVersion: 36,
+            compileSdkVersion: 37,
             targetSdkVersion: 36,
             enableMinifyInReleaseBuilds: !isDevBuild,
             enableShrinkResourcesInReleaseBuilds: !isDevBuild,
