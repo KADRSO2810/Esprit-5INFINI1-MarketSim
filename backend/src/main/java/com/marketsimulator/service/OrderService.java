@@ -286,8 +286,11 @@ public class OrderService {
     }
 
     private BigDecimal tryLiveRefreshQuote(String symbol, AssetClass assetClass) {
-        if (finnhubCandleService == null || assetClass == AssetClass.CRYPTO) {
+        if (finnhubCandleService == null) {
             return null;
+        }
+        if (assetClass == AssetClass.CRYPTO) {
+            return tryLiveRefreshCryptoBinance(symbol);
         }
         try {
             FinnhubCandleService.YahooQuoteSnapshot snap = finnhubCandleService.fetchRealtimeYahooQuote(symbol);
@@ -309,6 +312,52 @@ public class OrderService {
             }
         } catch (Throwable ex) {
             log.debug("[ORDER] Échec rafraîchissement direct Yahoo pour {}: {}", symbol, ex.getMessage());
+        }
+        return null;
+    }
+
+    private BigDecimal tryLiveRefreshCryptoBinance(String symbol) {
+        String pair = symbol.replace("BINANCE:", "").replace("/", "").toUpperCase();
+        if ("MATICUSDT".equals(pair)) {
+            pair = "POLUSDT";
+        }
+        String[] bases = {
+                "https://data-api.binance.vision/api/v3/ticker/price?symbol=",
+                "https://api.binance.com/api/v3/ticker/price?symbol="
+        };
+        java.net.http.HttpClient http = java.net.http.HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(3))
+                .build();
+        for (String base : bases) {
+            try {
+                java.net.http.HttpRequest req = java.net.http.HttpRequest.newBuilder()
+                        .uri(java.net.URI.create(base + pair))
+                        .timeout(Duration.ofSeconds(4))
+                        .GET()
+                        .build();
+                java.net.http.HttpResponse<String> resp = http.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
+                if (resp.statusCode() == 200 && resp.body() != null) {
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("\"price\"\\s*:\\s*\"([0-9.]+)\"")
+                            .matcher(resp.body());
+                    if (m.find()) {
+                        BigDecimal freshPrice = new BigDecimal(m.group(1));
+                        if (freshPrice.compareTo(BigDecimal.ZERO) > 0) {
+                            if (ingestionService != null) {
+                                ingestionService.broadcastQuoteOnly(MarketQuoteDto.builder()
+                                        .symbol(symbol)
+                                        .price(freshPrice)
+                                        .ts(Instant.now())
+                                        .source("BINANCE_REST")
+                                        .build());
+                            }
+                            return freshPrice;
+                        }
+                    }
+                }
+            } catch (Throwable ex) {
+                log.debug("[ORDER] Échec rafraîchissement Binance REST ({}) pour {}: {}", base, symbol, ex.getMessage());
+            }
         }
         return null;
     }

@@ -69,10 +69,26 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   const [evaluatingRisk, setEvaluatingRisk] = useState(false);
   const [fetchedPrice, setFetchedPrice] = useState<number | null>(null);
   const [priceLoading, setPriceLoading] = useState<boolean>(false);
+  const [riskPriceAnchor, setRiskPriceAnchor] = useState<number | null>(null);
   const toast = useToast();
   const marketSession = getUSMarketSession();
 
   const effectivePrice = (lastPrice != null && lastPrice > 0) ? lastPrice : fetchedPrice;
+
+  // Ancrer le prix utilisé pour l'évaluation pré-trade : ne relance l'API risque
+  // que si le cours s'écarte de plus de 0.5% (évite les boucles et tremblements sur actifs volatils)
+  useEffect(() => {
+    if (!isOpen) {
+      setRiskPriceAnchor(null);
+      return;
+    }
+    if (effectivePrice == null || effectivePrice <= 0) return;
+    setRiskPriceAnchor((prev) => {
+      if (prev == null || prev <= 0) return effectivePrice;
+      const drift = Math.abs(effectivePrice - prev) / prev;
+      return drift >= 0.005 ? effectivePrice : prev;
+    });
+  }, [isOpen, symbol, effectivePrice]);
 
   // Si le cours n'est pas fourni dans les props (ex: commodité GLD, SLV ou forex hors watchlist WebSocket)
   useEffect(() => {
@@ -124,7 +140,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
   const numTP = takeProfit ? parseFloat(takeProfit) : null;
 
   useEffect(() => {
-    if (!isOpen || !effectivePrice || !numQty || numQty <= 0) {
+    if (!isOpen || !riskPriceAnchor || !numQty || numQty <= 0) {
       return;
     }
 
@@ -136,7 +152,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
           symbol,
           side,
           quantity: numQty,
-          price: effectivePrice,
+          price: riskPriceAnchor,
           stopLoss: side === 'BUY' ? numSL : null,
           takeProfit: side === 'BUY' ? numTP : null,
           sessionId,
@@ -157,7 +173,7 @@ export const OrderModal: React.FC<OrderModalProps> = ({
       isMounted = false;
       clearTimeout(timer);
     };
-  }, [isOpen, symbol, side, qty, stopLoss, takeProfit, sessionId, effectivePrice]);
+  }, [isOpen, symbol, side, qty, stopLoss, takeProfit, sessionId, riskPriceAnchor]);
 
   // Calculs de risque
   const riskAmount =

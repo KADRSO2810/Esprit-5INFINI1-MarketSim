@@ -25,6 +25,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 @Slf4j
 @Service
@@ -37,6 +39,8 @@ public class StopLossTakeProfitService {
     private final OrderService orderService;
     private final PortfolioService portfolioService;
     private final TransactionTemplate transactionTemplate;
+    private static final long EMPTY_SL_TP_CACHE_TTL_MS = 5_000L;
+    private final Map<String, Long> emptySlTpCacheUntilMs = new ConcurrentHashMap<>();
 
     public StopLossTakeProfitService(
             PositionRepository positionRepository,
@@ -125,6 +129,7 @@ public class StopLossTakeProfitService {
         position.setStopLoss(stopLoss != null ? stopLoss.setScale(6, RoundingMode.HALF_UP) : null);
         position.setTakeProfit(takeProfit != null ? takeProfit.setScale(6, RoundingMode.HALF_UP) : null);
         positionRepository.save(position);
+        emptySlTpCacheUntilMs.remove(normalizedSymbol);
 
         log.info("[SL/TP CONFIG] userId={} symbol={} SL={} TP={} (currentPrice={})",
                 userId, normalizedSymbol, stopLoss, takeProfit, currentPrice);
@@ -169,10 +174,18 @@ public class StopLossTakeProfitService {
         }
 
         String normalizedSymbol = symbol.trim().toUpperCase();
-        List<Position> candidates = positionRepository.findActiveWithSlTpBySymbol(normalizedSymbol);
-        if (candidates.isEmpty()) {
+        long nowMs = System.currentTimeMillis();
+        Long cachedEmptyUntil = emptySlTpCacheUntilMs.get(normalizedSymbol);
+        if (cachedEmptyUntil != null && nowMs < cachedEmptyUntil) {
             return;
         }
+
+        List<Position> candidates = positionRepository.findActiveWithSlTpBySymbol(normalizedSymbol);
+        if (candidates.isEmpty()) {
+            emptySlTpCacheUntilMs.put(normalizedSymbol, nowMs + EMPTY_SL_TP_CACHE_TTL_MS);
+            return;
+        }
+        emptySlTpCacheUntilMs.remove(normalizedSymbol);
 
         for (Position candidate : candidates) {
             try {

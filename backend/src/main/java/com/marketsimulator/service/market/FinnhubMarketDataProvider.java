@@ -231,20 +231,33 @@ public class FinnhubMarketDataProvider implements MarketDataProvider {
                 }
 
                 if ("trade".equalsIgnoreCase(type) && root.has("data") && root.get("data").isArray()) {
+                    // Ne conserver que le dernier trade par symbole dans un même lot WebSocket
+                    // afin d'éviter un rafale de micro-ticks dans la même fraction de seconde.
+                    java.util.Map<String, MarketQuoteDto> latestInBatch = new java.util.LinkedHashMap<>();
+                    Instant receiptTs = Instant.now();
                     for (JsonNode trade : root.get("data")) {
                         String symbol = trade.path("s").asText();
                         double price = trade.path("p").asDouble();
+                        if (symbol == null || symbol.isBlank() || price <= 0) {
+                            continue;
+                        }
+                        String upper = symbol.trim().toUpperCase();
                         long timestampMs = trade.path("t").asLong();
+                        Instant quoteTs = (timestampMs > 0 && Math.abs(System.currentTimeMillis() - timestampMs) <= 15_000L)
+                                ? Instant.ofEpochMilli(timestampMs)
+                                : receiptTs;
 
-                        MarketQuoteDto quoteDto = MarketQuoteDto.builder()
-                                .symbol(symbol.toUpperCase())
+                        latestInBatch.put(upper, MarketQuoteDto.builder()
+                                .symbol(upper)
                                 .price(BigDecimal.valueOf(price))
-                                .ts(Instant.ofEpochMilli(timestampMs > 0 ? timestampMs : System.currentTimeMillis()))
+                                .ts(quoteTs)
                                 .source("FINNHUB")
-                                .build();
+                                .build());
+                    }
 
-                        if (quoteListener != null) {
-                            quoteListener.accept(quoteDto);
+                    if (quoteListener != null) {
+                        for (MarketQuoteDto dto : latestInBatch.values()) {
+                            quoteListener.accept(dto);
                         }
                     }
                 }

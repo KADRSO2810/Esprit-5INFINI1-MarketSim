@@ -23,6 +23,9 @@ const ResetPasswordPage = lazy(() =>
 const VerifyEmailPage = lazy(() =>
   import('./pages/VerifyEmailPage').then((m) => ({ default: m.VerifyEmailPage }))
 );
+const MobileGoogleAuthPage = lazy(() =>
+  import('./pages/MobileGoogleAuthPage').then((m) => ({ default: m.MobileGoogleAuthPage }))
+);
 const PrivacyPolicyPage = lazy(() =>
   import('./pages/PrivacyPolicyPage').then((m) => ({ default: m.PrivacyPolicyPage }))
 );
@@ -92,6 +95,7 @@ export const App: React.FC = () => {
                       <Route path="/forgot-password" element={<ForgotPasswordPage />} />
                       <Route path="/reset-password" element={<ResetPasswordPage />} />
                       <Route path="/verify-email" element={<VerifyEmailPage />} />
+                      <Route path="/mobile-google-auth" element={<MobileGoogleAuthPage />} />
                       <Route path="/privacy" element={<PrivacyPolicyPage />} />
 
                       {/* Routes protégées */}

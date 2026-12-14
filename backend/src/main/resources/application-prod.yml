@@ -72,6 +72,8 @@ app:
     token: ${AI_SERVICE_TOKEN:}
   frontend:
     base-url: ${FRONTEND_BASE_URL:}
+  trading:
+    max-quote-age-sec: ${MAX_QUOTE_AGE_SEC:180}
 
 # Désactivation complète de Swagger UI et OpenAPI en production
 springdoc:

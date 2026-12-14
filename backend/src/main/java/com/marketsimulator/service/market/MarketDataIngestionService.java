@@ -8,6 +8,7 @@ import com.marketsimulator.repository.MarketAssetRepository;
 import com.marketsimulator.repository.MarketQuoteRepository;
 import com.marketsimulator.service.StopLossTakeProfitService;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -22,6 +23,8 @@ import org.springframework.stereotype.Service;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -51,9 +54,29 @@ public class MarketDataIngestionService {
     @Value("${app.market.default-watchlist:AAPL,MSFT,TSLA,NVDA,AMZN}")
     private String defaultWatchlistConfig;
 
+    @Value("${app.market.stomp-throttle-ms:1500}")
+    private long stompThrottleMs = 1500L;
+
+    private static final long DB_PERSIST_THROTTLE_MS = 10_000L;
+    private static final long SL_TP_EVAL_THROTTLE_MS = 2_000L;
+    private static final int MAX_PERSISTENCE_BUFFER_SIZE = 2_000;
+
     private final Set<String> activeWatchlist = ConcurrentHashMap.newKeySet();
     private final Map<String, MarketQuoteDto> latestQuotes = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastBroadcastMs = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastPersistMs = new ConcurrentHashMap<>();
+    private final Map<String, Long> lastSlTpEvalMs = new ConcurrentHashMap<>();
     private final Queue<MarketQuote> persistenceBuffer = new ConcurrentLinkedQueue<>();
+    private final ExecutorService slTpExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "sl-tp-eval-worker");
+        t.setDaemon(true);
+        return t;
+    });
+
+    @PreDestroy
+    public void shutdownWorkers() {
+        slTpExecutor.shutdownNow();
+    }
 
     @PostConstruct
     public void init() {
@@ -103,45 +126,107 @@ public class MarketDataIngestionService {
     public void handleIncomingQuote(MarketQuoteDto quoteDto) {
         if (quoteDto == null || quoteDto.getSymbol() == null || quoteDto.getPrice() == null) return;
         String symbol = quoteDto.getSymbol().toUpperCase();
-        MarketQuoteDto enriched = enrichChangeMetrics(symbol, quoteDto);
+        MarketQuoteDto existing = latestQuotes.get(symbol);
 
-        // 1. Mémorisation du dernier prix en cache mémoire pour accès instantané
+        // Protéger contre les cotations hors ordre (plus anciennes que le cours déjà en mémoire)
+        if (existing != null
+                && !"DB_CLOSE".equalsIgnoreCase(existing.getSource())
+                && existing.getTs() != null
+                && quoteDto.getTs() != null
+                && quoteDto.getTs().isBefore(existing.getTs().minusMillis(100))) {
+            return;
+        }
+
+        MarketQuoteDto enriched = enrichChangeMetrics(symbol, quoteDto);
+        boolean isFirstOrReplacingClose = existing == null || "DB_CLOSE".equalsIgnoreCase(existing.getSource());
+        boolean significantMove = isSignificantPriceMove(existing, enriched);
+
+        // 1. Mémorisation immédiate du dernier prix en cache mémoire pour OrderService
         latestQuotes.put(symbol, enriched);
 
-        // 2. Rebroadcast temps réel via WebSocket STOMP vers les clients connectés
-        try {
-            messagingTemplate.convertAndSend("/topic/quotes", enriched);
-        } catch (Exception ex) {
-            log.error("[STOMP] Échec d'envoi du quote pour {} : {}", symbol, ex.getMessage());
+        long nowMs = System.currentTimeMillis();
+
+        // 2. Rebroadcast STOMP régulé (cadence max ~1.5s par symbole) pour éviter le clignotement sub-seconde
+        long effectiveThrottle = stompThrottleMs > 0 ? stompThrottleMs : 1500L;
+        Long prevBroadcast = lastBroadcastMs.get(symbol);
+        if (isFirstOrReplacingClose || significantMove || prevBroadcast == null || (nowMs - prevBroadcast) >= effectiveThrottle) {
+            lastBroadcastMs.put(symbol, nowMs);
+            try {
+                messagingTemplate.convertAndSend("/topic/quotes", enriched);
+            } catch (Exception ex) {
+                log.error("[STOMP] Échec d'envoi du quote pour {} : {}", symbol, ex.getMessage());
+            }
         }
 
-        // 3. Ajout au tampon pour écriture batchée dans MariaDB
-        MarketQuote entity = MarketQuote.builder()
-                .symbol(symbol)
-                .price(enriched.getPrice())
-                .ts(enriched.getTs())
-                .source(enriched.getSource())
-                .build();
-        persistenceBuffer.add(entity);
-
-        // 4. Évaluation temps réel des niveaux Stop-Loss et Take-Profit
-        try {
-            slTpService.evaluateQuote(symbol, enriched.getPrice(), enriched.getTs());
-        } catch (Exception ex) {
-            log.error("[SL/TP EVAL] Erreur d'évaluation pour {} : {}", symbol, ex.getMessage());
+        // 3. Persistance batchée dans MariaDB/TiDB régulée (1 ligne / 10s / symbole + borne mémoire)
+        Long prevPersist = lastPersistMs.get(symbol);
+        if ((isFirstOrReplacingClose || significantMove || prevPersist == null || (nowMs - prevPersist) >= DB_PERSIST_THROTTLE_MS)
+                && persistenceBuffer.size() < MAX_PERSISTENCE_BUFFER_SIZE) {
+            lastPersistMs.put(symbol, nowMs);
+            MarketQuote entity = MarketQuote.builder()
+                    .symbol(symbol)
+                    .price(enriched.getPrice())
+                    .ts(enriched.getTs())
+                    .source(enriched.getSource())
+                    .build();
+            persistenceBuffer.add(entity);
         }
+
+        // 4. Évaluation asynchrone et régulée des Stop-Loss / Take-Profit (ne bloque jamais le thread WebSocket)
+        Long prevEval = lastSlTpEvalMs.get(symbol);
+        if (slTpService != null && (significantMove || prevEval == null || (nowMs - prevEval) >= SL_TP_EVAL_THROTTLE_MS)) {
+            lastSlTpEvalMs.put(symbol, nowMs);
+            final java.math.BigDecimal evalPrice = enriched.getPrice();
+            final java.time.Instant evalTs = enriched.getTs();
+            slTpExecutor.execute(() -> {
+                try {
+                    slTpService.evaluateQuote(symbol, evalPrice, evalTs);
+                } catch (Exception ex) {
+                    log.error("[SL/TP EVAL] Erreur d'évaluation pour {} : {}", symbol, ex.getMessage());
+                }
+            });
+        }
+    }
+
+    private boolean isSignificantPriceMove(MarketQuoteDto existing, MarketQuoteDto incoming) {
+        if (existing == null || existing.getPrice() == null || incoming.getPrice() == null) {
+            return false;
+        }
+        if (existing.getPrice().compareTo(java.math.BigDecimal.ZERO) <= 0) {
+            return true;
+        }
+        java.math.BigDecimal diff = incoming.getPrice().subtract(existing.getPrice()).abs();
+        java.math.BigDecimal pct = diff.divide(existing.getPrice(), 6, java.math.RoundingMode.HALF_UP);
+        return pct.compareTo(new java.math.BigDecimal("0.005")) >= 0; // >= 0.5%
     }
 
     /** Met à jour le cache mémoire et diffuse via STOMP sans saturer la table historique. */
     public void broadcastQuoteOnly(MarketQuoteDto quoteDto) {
         if (quoteDto == null || quoteDto.getSymbol() == null || quoteDto.getPrice() == null) return;
         String symbol = quoteDto.getSymbol().toUpperCase();
+        MarketQuoteDto existing = latestQuotes.get(symbol);
+        if (existing != null
+                && !"DB_CLOSE".equalsIgnoreCase(existing.getSource())
+                && existing.getTs() != null
+                && quoteDto.getTs() != null
+                && quoteDto.getTs().isBefore(existing.getTs().minusMillis(100))) {
+            return;
+        }
         MarketQuoteDto enriched = enrichChangeMetrics(symbol, quoteDto);
         latestQuotes.put(symbol, enriched);
-        try {
-            messagingTemplate.convertAndSend("/topic/quotes", enriched);
-        } catch (Exception ex) {
-            log.debug("[STOMP] Diffusion ignorée pour {} : {}", symbol, ex.getMessage());
+
+        long nowMs = System.currentTimeMillis();
+        long effectiveThrottle = stompThrottleMs > 0 ? stompThrottleMs : 1500L;
+        Long prevBroadcast = lastBroadcastMs.get(symbol);
+        if (existing == null || "DB_CLOSE".equalsIgnoreCase(existing.getSource())
+                || isSignificantPriceMove(existing, enriched)
+                || prevBroadcast == null || (nowMs - prevBroadcast) >= effectiveThrottle) {
+            lastBroadcastMs.put(symbol, nowMs);
+            try {
+                messagingTemplate.convertAndSend("/topic/quotes", enriched);
+            } catch (Exception ex) {
+                log.debug("[STOMP] Diffusion ignorée pour {} : {}", symbol, ex.getMessage());
+            }
         }
     }
 

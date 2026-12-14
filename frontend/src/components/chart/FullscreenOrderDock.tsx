@@ -51,6 +51,7 @@ export const FullscreenOrderDock: React.FC<FullscreenOrderDockProps> = ({
   const [lastFillText, setLastFillText] = useState<string | null>(null);
   const [riskAssessment, setRiskAssessment] = useState<PreTradeRiskResponse | null>(null);
   const [evaluatingRisk, setEvaluatingRisk] = useState(false);
+  const [riskPriceAnchor, setRiskPriceAnchor] = useState<number | null>(null);
 
   useEffect(() => {
     setError(null);
@@ -59,8 +60,18 @@ export const FullscreenOrderDock: React.FC<FullscreenOrderDockProps> = ({
     setTakeProfit('');
     setShowSlTp(false);
     setRiskAssessment(null);
+    setRiskPriceAnchor(null);
     setQty(isCryptoSymbol(symbol) ? '0.1' : '1');
   }, [symbol]);
+
+  useEffect(() => {
+    if (lastPrice == null || lastPrice <= 0) return;
+    setRiskPriceAnchor((prev) => {
+      if (prev == null || prev <= 0) return lastPrice;
+      const drift = Math.abs(lastPrice - prev) / prev;
+      return drift >= 0.005 ? lastPrice : prev;
+    });
+  }, [symbol, lastPrice]);
 
   const numericQty = Number(qty);
   const isValidQty = !Number.isNaN(numericQty) && numericQty > 0;
@@ -70,7 +81,7 @@ export const FullscreenOrderDock: React.FC<FullscreenOrderDockProps> = ({
   const numTP = takeProfit ? parseFloat(takeProfit) : null;
 
   useEffect(() => {
-    if (!lastPrice || !isValidQty || numericQty <= 0) {
+    if (!riskPriceAnchor || !isValidQty || numericQty <= 0) {
       setRiskAssessment(null);
       return;
     }
@@ -83,7 +94,7 @@ export const FullscreenOrderDock: React.FC<FullscreenOrderDockProps> = ({
           symbol,
           side,
           quantity: numericQty,
-          price: lastPrice,
+          price: riskPriceAnchor,
           stopLoss: side === 'BUY' ? numSL : null,
           takeProfit: side === 'BUY' ? numTP : null,
         });
@@ -91,21 +102,19 @@ export const FullscreenOrderDock: React.FC<FullscreenOrderDockProps> = ({
           setRiskAssessment(res);
         }
       } catch {
-        if (isMounted) {
-          setRiskAssessment(null);
-        }
+        // Conserver la dernière évaluation valide sans faire clignoter le panneau
       } finally {
         if (isMounted) {
           setEvaluatingRisk(false);
         }
       }
-    }, 200);
+    }, 300);
 
     return () => {
       isMounted = false;
       clearTimeout(timer);
     };
-  }, [symbol, side, qty, stopLoss, takeProfit, lastPrice]);
+  }, [symbol, side, qty, stopLoss, takeProfit, riskPriceAnchor]);
 
   const riskAmount =
     lastPrice != null && numSL != null && numericQty > 0

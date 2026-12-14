@@ -92,3 +92,27 @@ logs/
 !.env.example
 !.env.production.example
 !frontend/.env.example
+!mobile/.env.example
+
+# ------------------------------------------------------------------------------
+# Mobile (Expo / React Native / Android)
+# ------------------------------------------------------------------------------
+.expo/
+**/.expo/
+mobile/web-build/
+mobile/android/
+mobile/ios/
+mobile/.expo-export-check/
+mobile/release-artifacts/
+*.jks
+*.keystore
+*.keystore.b64
+key.properties
+google-services.json
+GoogleService-Info.plist
+mapping.txt
+*.p8
+*.p12
+*.mobileprovision
+*.apk
+*.aab

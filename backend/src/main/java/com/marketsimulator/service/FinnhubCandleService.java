@@ -217,13 +217,23 @@ public class FinnhubCandleService {
     private List<MarketCandle> fetchFromBinanceKlines(String symbol, String resolution) {
         String pair = extractBinancePair(symbol);
         String interval = mapResolutionToBinanceInterval(resolution);
-        String url = String.format("https://api.binance.com/api/v3/klines?symbol=%s&interval=%s&limit=120", pair, interval);
+        String primaryUrl = String.format("https://api.binance.com/api/v3/klines?symbol=%s&interval=%s&limit=120", pair, interval);
+        String fallbackUrl = String.format("https://data-api.binance.vision/api/v3/klines?symbol=%s&interval=%s&limit=120", pair, interval);
 
         try {
             HttpHeaders headers = new HttpHeaders();
             headers.set("User-Agent", "MarketSimulator/1.0");
-            ResponseEntity<String> response = restTemplate.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
-            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+            HttpEntity<Void> entity = new HttpEntity<>(headers);
+            ResponseEntity<String> response = null;
+            try {
+                response = restTemplate.exchange(primaryUrl, HttpMethod.GET, entity, String.class);
+            } catch (Exception primaryEx) {
+                log.debug("[CANDLE BINANCE] api.binance.com indisponible pour {}, bascule sur data-api.binance.vision: {}", pair, primaryEx.getMessage());
+            }
+            if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                response = restTemplate.exchange(fallbackUrl, HttpMethod.GET, entity, String.class);
+            }
+            if (response == null || !response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
                 return List.of();
             }
 

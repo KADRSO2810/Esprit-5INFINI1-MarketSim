@@ -331,15 +331,15 @@ export const TradingScrollArea: React.FC<TradingScrollAreaProps> = ({
               }`}
             />
 
-            {/* Telemetry HUD Pill (Slides out on active scroll or hover) */}
+            {/* Telemetry HUD Pill (Affiché uniquement pendant un défilement actif, jamais au simple survol pour ne pas masquer le prix) */}
             <AnimatePresence>
-              {(isScrolling || isHovered) && (
+              {isScrolling && (
                 <motion.div
                   initial={{ opacity: 0, x: 8, scale: 0.9 }}
                   animate={{ opacity: 1, x: 0, scale: 1 }}
                   exit={{ opacity: 0, x: 6, scale: 0.9 }}
                   transition={{ duration: 0.15 }}
-                  className={`absolute right-4 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md border text-[9px] font-mono font-bold whitespace-nowrap shadow-lg flex items-center gap-1.5 backdrop-blur-md z-30 ${theme.hudBg}`}
+                  className={`pointer-events-none absolute right-4 top-1/2 -translate-y-1/2 px-2 py-0.5 rounded-md border text-[9px] font-mono font-bold whitespace-nowrap shadow-lg flex items-center gap-1.5 backdrop-blur-md z-30 ${theme.hudBg}`}
                 >
                   <Activity className="w-2.5 h-2.5 animate-pulse" />
                   <span>{pctDisplay}%</span>

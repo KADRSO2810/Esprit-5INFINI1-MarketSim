@@ -501,85 +501,138 @@ export const TradingViewChart: React.FC<TradingViewChartProps> = ({
     };
   }, [symbol, resolution, loadCandles]);
 
-  // Flux WebSocket Binance @kline sub-seconde en direct pour toutes les cryptomonnaies
+  // Flux WebSocket Binance @kline lissé (cadence max 1.5s) pour des bougies fluides sans clignotement sub-seconde
   useEffect(() => {
     const streamSpec = mapSymbolToBinanceWsStream(symbol, resolution);
     if (!streamSpec) return;
 
     const reqSymbol = symbol;
     const reqRes = resolution;
-    const wsUrl = `wss://stream.binance.com:9443/ws/${streamSpec.pair}@kline_${streamSpec.interval}`;
+    const wsCandidates = [
+      `wss://data-stream.binance.vision/ws/${streamSpec.pair}@kline_${streamSpec.interval}`,
+      `wss://stream.binance.com:9443/ws/${streamSpec.pair}@kline_${streamSpec.interval}`,
+    ];
     let ws: WebSocket | null = null;
     let closedByCleanup = false;
+    let openedOnce = false;
+    let hasPaintedFirstFrame = false;
+    let pendingFrame: {
+      open: number;
+      high: number;
+      low: number;
+      close: number;
+      vol: number;
+      startMs: number;
+    } | null = null;
+    let tickAnimTimer: number | null = null;
 
-    try {
-      ws = new WebSocket(wsUrl);
-      ws.onopen = () => {
-        if (!closedByCleanup && activeSymbolRef.current === reqSymbol) {
-          setLiveSourceTag('BINANCE WS LIVE');
+    const applyPendingFrame = () => {
+      if (closedByCleanup || activeSymbolRef.current !== reqSymbol || !pendingFrame) return;
+      const frame = pendingFrame;
+      pendingFrame = null;
+
+      const tsIso = new Date(frame.startMs).toISOString();
+      setLiveSourceTag('BINANCE WS LIVE');
+      setBinanceLivePrice({ symbol: reqSymbol, price: frame.close, ts: tsIso });
+      setTickAnim(true);
+      if (tickAnimTimer != null) window.clearTimeout(tickAnimTimer);
+      tickAnimTimer = window.setTimeout(() => {
+        tickAnimTimer = null;
+        setTickAnim(false);
+      }, 220);
+
+      setCandles((prev) => {
+        if (loadingRef.current || !prev || prev.length === 0) return prev;
+        const last = prev[prev.length - 1];
+        const lastMs = new Date(last.ts).getTime();
+
+        if (frame.startMs < lastMs) return prev;
+        if (Math.abs(frame.startMs - lastMs) < 1000 || frame.startMs === lastMs) {
+          const updated: CandleItem = {
+            ...last,
+            ts: tsIso,
+            open: frame.open,
+            high: Math.max(frame.high, last.high),
+            low: Math.min(frame.low, last.low),
+            close: frame.close,
+            volume: Number.isFinite(frame.vol) ? frame.vol : last.volume,
+          };
+          return [...prev.slice(0, -1), updated];
         }
-      };
-      ws.onmessage = (evt) => {
-        if (closedByCleanup || activeSymbolRef.current !== reqSymbol) return;
-        try {
-          const payload = JSON.parse(evt.data);
-          const k = payload?.k;
-          if (!k) return;
+        const nextCandle: CandleItem = {
+          symbol: reqSymbol,
+          resolution: reqRes,
+          ts: tsIso,
+          open: frame.open,
+          high: frame.high,
+          low: frame.low,
+          close: frame.close,
+          volume: Number.isFinite(frame.vol) ? frame.vol : 0,
+        };
+        return [...prev.slice(-150), nextCandle];
+      });
+    };
 
-          const open = parseFloat(k.o);
-          const high = parseFloat(k.h);
-          const low = parseFloat(k.l);
-          const close = parseFloat(k.c);
-          const vol = parseFloat(k.v);
-          const startMs = Number(k.t);
-          if (!Number.isFinite(close) || close <= 0 || !Number.isFinite(startMs)) return;
+    const flushTimer = window.setInterval(applyPendingFrame, 1500);
 
-          const tsIso = new Date(startMs).toISOString();
-          setLiveSourceTag('BINANCE WS LIVE');
-          setBinanceLivePrice({ symbol: reqSymbol, price: close, ts: tsIso });
-          setTickAnim(true);
-          window.setTimeout(() => setTickAnim(false), 180);
+    const openSocket = (idx: number) => {
+      if (closedByCleanup || idx >= wsCandidates.length) return;
+      try {
+        const sock = new WebSocket(wsCandidates[idx]);
+        ws = sock;
+        sock.onopen = () => {
+          openedOnce = true;
+          if (!closedByCleanup && activeSymbolRef.current === reqSymbol) {
+            setLiveSourceTag('BINANCE WS LIVE');
+          }
+        };
+        sock.onmessage = (evt) => {
+          if (closedByCleanup || activeSymbolRef.current !== reqSymbol) return;
+          try {
+            const payload = JSON.parse(evt.data);
+            const k = payload?.k;
+            if (!k) return;
 
-          setCandles((prev) => {
-            if (loadingRef.current || !prev || prev.length === 0) return prev;
-            const last = prev[prev.length - 1];
-            const lastMs = new Date(last.ts).getTime();
+            const open = parseFloat(k.o);
+            const high = parseFloat(k.h);
+            const low = parseFloat(k.l);
+            const close = parseFloat(k.c);
+            const vol = parseFloat(k.v);
+            const startMs = Number(k.t);
+            if (!Number.isFinite(close) || close <= 0 || !Number.isFinite(startMs)) return;
 
-            if (startMs < lastMs) return prev;
-            if (Math.abs(startMs - lastMs) < 1000 || startMs === lastMs) {
-              const updated: CandleItem = {
-                ...last,
-                ts: tsIso,
-                open,
-                high: Math.max(high, last.high),
-                low: Math.min(low, last.low),
-                close,
-                volume: Number.isFinite(vol) ? vol : last.volume,
-              };
-              return [...prev.slice(0, -1), updated];
+            pendingFrame = { open, high, low, close, vol, startMs };
+            if (!hasPaintedFirstFrame) {
+              hasPaintedFirstFrame = true;
+              applyPendingFrame();
             }
-            const nextCandle: CandleItem = {
-              symbol: reqSymbol,
-              resolution: reqRes,
-              ts: tsIso,
-              open,
-              high,
-              low,
-              close,
-              volume: Number.isFinite(vol) ? vol : 0,
-            };
-            return [...prev.slice(-150), nextCandle];
-          });
-        } catch {
-          // ignore malformed WS frame
+          } catch {
+            // ignore malformed WS frame
+          }
+        };
+        sock.onerror = () => {
+          if (!closedByCleanup && !openedOnce && idx + 1 < wsCandidates.length) {
+            try {
+              sock.close();
+            } catch {
+              // ignore
+            }
+            openSocket(idx + 1);
+          }
+        };
+      } catch {
+        if (!closedByCleanup && idx + 1 < wsCandidates.length) {
+          openSocket(idx + 1);
         }
-      };
-    } catch {
-      // fallback on STOMP + periodic Binance REST
-    }
+      }
+    };
+
+    openSocket(0);
 
     return () => {
       closedByCleanup = true;
+      window.clearInterval(flushTimer);
+      if (tickAnimTimer != null) window.clearTimeout(tickAnimTimer);
       try {
         ws?.close();
       } catch {
