@@ -84,7 +84,7 @@ jobs:
         run: python -m py_compile main.py explainer.py sentiment_analyzer.py model_store.py
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Docker dry-run build — Backend (Render)
         uses: docker/build-push-action@v6
